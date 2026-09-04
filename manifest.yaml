@@ -1,0 +1,29 @@
+# hfim-sdk manifest. Read by hfim-core, and by a template that pins a
+# version so a campaign forked today still builds the same way later.
+name: hfim-sdk
+version: 1.0.0             # bump minor when build.sh grows an option a
+                           # template may rely on; major when the contract
+                           # a benchmark compiles against changes, meaning
+                           # hfim.h or the meaning of fim_init/fim_exit
+core: ">=1.1,<2"           # hfim-core versions this SDK produces ELFs for
+
+# What the build script emits, per simulator target.
+targets:
+  qemu-bare:               # freestanding ELF, boots on the bare machine
+    needs_startup: true    # the platform supplies start.S and the linker script
+    toolchains:
+      riscv64: riscv64-unknown-elf-gcc
+      aarch64: aarch64-linux-gnu-gcc
+  gem5-se:                 # ordinary static Linux userspace ELF
+    needs_startup: false   # gem5 loads the ELF and emulates syscalls
+    toolchains:
+      riscv64: riscv64-linux-gnu-gcc
+      aarch64: aarch64-linux-gnu-gcc
+
+# The two calls a benchmark marks its fault window with. A campaign that
+# names these is asserting the contract, not just the file.
+contract:
+  header: include/hfim.h
+  symbols: [fim_init, fim_exit]
+
+build: build.sh
