@@ -170,6 +170,8 @@ if [ -f "$ELF_CHECK" ] && [ -f "$HASH_FILE" ]; then
     CURRENT_HASH=$( { find "$BENCHMARK_DIR" -maxdepth 2 \( -name "*.c" -o -name "*.rs" -o -name "*.h" -o -name "Cargo.toml" -o -name "fim.yaml" \) \
         -exec sha256sum {} \; 2>/dev/null; \
         sha256sum "${BARE_DIR}/start.S" "${BARE_DIR}/link.ld" "${BARE_DIR}/crt_shim_newlib.S" "${BARE_DIR}/link_newlib.ld" "$FIM_INCLUDE/hfim.h" "$FIM_SRC" "$FIM_CSTRING" 2>/dev/null; \
+        [ -f "${BENCHMARK_DIR}/zephyr.elf" ] && sha256sum "${BENCHMARK_DIR}/zephyr.elf" 2>/dev/null; \
+        true; \
     } | sort | sha256sum | cut -d' ' -f1)
     SAVED_HASH=$(cat "$HASH_FILE" 2>/dev/null)
     if [ "$CURRENT_HASH" = "$SAVED_HASH" ]; then
@@ -278,6 +280,28 @@ if [ -f "${BENCHMARK_DIR}/Cargo.toml" ]; then
         echo "Error: cargo build produced no ELF at ${CARGO_ELF}"
         exit 1
     fi
+
+elif [ "$BUILD_RUNTIME" = "zephyr" ]; then
+    # ─── Zephyr RTOS: bring-your-own-ELF (phase-6c) ────────────────────
+    # Zephyr's own build (west/cmake) already produced the ELF with its
+    # startup, libc and scheduler, so nothing is compiled here: the shipped
+    # zephyr.elf becomes $ELF_OUT. This must short-circuit BEFORE the
+    # C-project branch, which requires a top-level .c and would fail on a
+    # Zephyr app whose sources live under src/ and are built by Zephyr.
+    # Everything downstream (nm symbols, breakpoints, injection) treats the
+    # RTOS ELF like any other.
+    echo "Building (zephyr runtime): ${NAME} (${ARCH})"
+    ZEPHYR_ELF="${BENCHMARK_DIR}/zephyr.elf"
+    if [ ! -f "$ZEPHYR_ELF" ]; then
+        echo "Error: build_runtime: zephyr requires a prebuilt zephyr.elf"
+        echo "       in ${BENCHMARK_DIR}/ (bring-your-own-ELF). Build it with"
+        echo "       cmake/west for a riscv64 SMP board and ship the ELF."
+        exit 1
+    fi
+    echo "  Runtime: zephyr (prebuilt ELF, bring-your-own)"
+    echo "  ELF:     $ZEPHYR_ELF"
+    cp "$ZEPHYR_ELF" "$ELF_OUT"
+    echo "Built: ${ELF_OUT}"
 
 else
     # ─── C project ─────────────────────────────────────────────────
