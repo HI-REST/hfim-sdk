@@ -49,6 +49,20 @@
 void fim_init(void);
 
 /**
+ * Mark one fixed point for the campaign to break at.
+ *
+ * The [fim_init, fim_exit] window is the usual target, and a campaign
+ * picks instants inside it. Call this instead where that window is not
+ * a reliable clock -- a feeder-driven benchmark whose instruction counts
+ * move with wall-clock time -- to give the campaign a single stable PC
+ * in the code under test.
+ *
+ * Non-inline, with an observable side effect, so it keeps a stable
+ * address in the symbol table for a debugger to break on.
+ */
+void fim_breakpoint(void);
+
+/**
  * Exit QEMU with specified exit code.
  *
  * This function writes to the sifive_test device to terminate QEMU.
