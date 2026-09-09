@@ -209,8 +209,35 @@ case "$ARCH" in
             CC="riscv64-unknown-linux-gnu-gcc"
         elif [ -x "~/xuantie/Xuantie-900-gcc-linux-6.6.0-glibc-x86_64-V3.0.1/bin/riscv64-unknown-linux-gnu-gcc" ]; then
             CC="~/xuantie/Xuantie-900-gcc-linux-6.6.0-glibc-x86_64-V3.0.1/bin/riscv64-unknown-linux-gnu-gcc"
+        elif [ -z "${HFIM_SDK_IN_CONTAINER:-}" ] && command -v docker &>/dev/null \
+             && docker image inspect hfim-sim-qemu:latest &>/dev/null; then
+            # No cross-compiler on the host, but the QEMU package image carries
+            # one (it needs it for its own gem5/qemu-bare builds). Re-run this
+            # exact invocation inside that image instead of failing — this is
+            # the manual `docker run -v "$PWD:/w" hfim-sim-qemu ... build.sh`
+            # recipe from hfim-docs/install.md, done automatically so a reader
+            # never has to know it exists. HFIM_SDK_IN_CONTAINER guards against
+            # infinite re-entry if that image somehow also lacks the compiler.
+            echo "no RISC-V GCC on PATH; building inside hfim-sim-qemu instead"
+            # Mount the common ancestor of the SDK and the benchmark so both
+            # keep the same relative layout inside the container that
+            # _find_startup's ../../ walk (below) depends on.
+            MOUNT_ROOT="$(cd "$SDK_DIR/.." && pwd)"
+            case "$BENCHMARK_DIR" in
+                "$MOUNT_ROOT"/*) : ;;
+                *) MOUNT_ROOT="/" ;;  # unrelated tree; fall back to mounting /
+            esac
+            REL_SDK="${SDK_DIR#$MOUNT_ROOT/}"
+            REL_BENCH="${BENCHMARK_DIR#$MOUNT_ROOT/}"
+            CONTAINER_ARGS=(/w/"${REL_BENCH}" --arch "$ARCH" --target "$TARGET")
+            [ -n "$STARTUP_DIR_OPT" ] && CONTAINER_ARGS+=(--startup "/w/${STARTUP_DIR_OPT#$MOUNT_ROOT/}")
+            exec docker run --rm -v "$MOUNT_ROOT:/w" -e HFIM_SDK_IN_CONTAINER=1 \
+                hfim-sim-qemu:latest \
+                "/w/${REL_SDK}/build.sh" "${CONTAINER_ARGS[@]}"
         else
-            echo "Error: no RISC-V GCC found. Set RISCV_CC or install riscv64-unknown-elf-gcc"
+            echo "Error: no RISC-V GCC found. Set RISCV_CC, install riscv64-unknown-elf-gcc,"
+            echo "       or build hfim-sim-qemu (its image carries the cross-compiler):"
+            echo "         git clone git@github.com:HI-REST/hfim-sim-qemu.git && cd hfim-sim-qemu && ./build.sh"
             exit 1
         fi
         if [ "$TARGET" = "gem5-se" ]; then
