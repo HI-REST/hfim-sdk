@@ -434,8 +434,23 @@ fi
 # Stamps a .fim_provenance section with git commit, branch, dirty flag,
 # and build timestamp. Non-ALLOC section — doesn't affect runtime.
 PROV_TMP="${BUILD_DIR}/fim_provenance.json"
-GIT_COMMIT=$(git -C "$BENCHMARK_DIR" rev-parse HEAD 2>/dev/null || echo "unknown")
-GIT_BRANCH=$(git -C "$BENCHMARK_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "unknown")
+# hfim init leaves every campaign dir as a real, empty git repo (git init,
+# no first commit - a clean slate is the point). `rev-parse HEAD` on a
+# repo with no commits doesn't just fail: some git versions print the
+# "ambiguous argument" advice text AND a trailing echo of the argument to
+# STDOUT, not stderr, so `2>/dev/null || echo unknown` alone still lets
+# that garbage into the variable (the `||` only fires on exit code, not
+# on stray captured output) - it broke the JSON stamped into the ELF
+# below. Route stdout to the same place as stderr so nothing but the real
+# hash/branch (or nothing) is ever captured, and fall back explicitly.
+GIT_COMMIT=$(git -C "$BENCHMARK_DIR" rev-parse HEAD 2>&1)
+if [ $? -ne 0 ] || ! echo "$GIT_COMMIT" | grep -qE '^[0-9a-f]{40}$'; then
+    GIT_COMMIT="unknown"
+fi
+GIT_BRANCH=$(git -C "$BENCHMARK_DIR" rev-parse --abbrev-ref HEAD 2>&1)
+if [ $? -ne 0 ] || echo "$GIT_BRANCH" | grep -qE '^fatal:|ambiguous'; then
+    GIT_BRANCH="unknown"
+fi
 if git -C "$BENCHMARK_DIR" diff --quiet HEAD 2>/dev/null; then
     GIT_DIRTY="false"
 else
