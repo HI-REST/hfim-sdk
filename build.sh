@@ -224,16 +224,34 @@ case "$ARCH" in
             # _find_startup's ../../ walk (below) depends on.
             MOUNT_ROOT="$(cd "$SDK_DIR/.." && pwd)"
             case "$BENCHMARK_DIR" in
-                "$MOUNT_ROOT"/*) : ;;
-                *) MOUNT_ROOT="/" ;;  # unrelated tree; fall back to mounting /
+                "$MOUNT_ROOT"/*) SHARED_ROOT=1 ;;
+                *) SHARED_ROOT=0 ;;
             esac
-            REL_SDK="${SDK_DIR#$MOUNT_ROOT/}"
-            REL_BENCH="${BENCHMARK_DIR#$MOUNT_ROOT/}"
+            if [ "$SHARED_ROOT" = 1 ]; then
+                # One mount keeps the relative layout _find_startup walks.
+                REL_SDK="${SDK_DIR#$MOUNT_ROOT/}"
+                REL_BENCH="${BENCHMARK_DIR#$MOUNT_ROOT/}"
+                CONTAINER_ARGS=(/w/"${REL_BENCH}" --arch "$ARCH" --target "$TARGET")
+                [ -n "$STARTUP_DIR_OPT" ] && CONTAINER_ARGS+=(--startup "/w/${STARTUP_DIR_OPT#$MOUNT_ROOT/}")
+                exec docker run --rm -v "$MOUNT_ROOT:/w" -e HFIM_SDK_IN_CONTAINER=1 \
+                    hfim-sim-qemu:latest \
+                    "/w/${REL_SDK}/build.sh" "${CONTAINER_ARGS[@]}"
+            fi
+            # A registered SDK lives wherever it was installed, which is
+            # no longer beside the benchmark. Mounting the whole
+            # filesystem to reach both is refused outright on macOS, so
+            # mount each tree on its own: the SDK read-only at a fixed
+            # path, the benchmark's own parent where the startup walk
+            # still finds what it expects.
+            BENCH_ROOT="$(cd "$BENCHMARK_DIR/../.." && pwd)"
+            REL_BENCH="${BENCHMARK_DIR#$BENCH_ROOT/}"
             CONTAINER_ARGS=(/w/"${REL_BENCH}" --arch "$ARCH" --target "$TARGET")
-            [ -n "$STARTUP_DIR_OPT" ] && CONTAINER_ARGS+=(--startup "/w/${STARTUP_DIR_OPT#$MOUNT_ROOT/}")
-            exec docker run --rm -v "$MOUNT_ROOT:/w" -e HFIM_SDK_IN_CONTAINER=1 \
+            [ -n "$STARTUP_DIR_OPT" ] && CONTAINER_ARGS+=(--startup "/w/${STARTUP_DIR_OPT#$BENCH_ROOT/}")
+            exec docker run --rm \
+                -v "$BENCH_ROOT:/w" -v "$SDK_DIR:/sdk:ro" \
+                -e HFIM_SDK_IN_CONTAINER=1 \
                 hfim-sim-qemu:latest \
-                "/w/${REL_SDK}/build.sh" "${CONTAINER_ARGS[@]}"
+                /sdk/build.sh "${CONTAINER_ARGS[@]}"
         else
             echo "Error: no RISC-V GCC found. Set RISCV_CC, install riscv64-unknown-elf-gcc,"
             echo "       or build hfim-sim-qemu (its image carries the cross-compiler):"
