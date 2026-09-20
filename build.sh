@@ -461,12 +461,17 @@ PROV_TMP="${BUILD_DIR}/fim_provenance.json"
 # on stray captured output) - it broke the JSON stamped into the ELF
 # below. Route stdout to the same place as stderr so nothing but the real
 # hash/branch (or nothing) is ever captured, and fall back explicitly.
-GIT_COMMIT=$(git -C "$BENCHMARK_DIR" rev-parse HEAD 2>&1)
-if [ $? -ne 0 ] || ! echo "$GIT_COMMIT" | grep -qE '^[0-9a-f]{40}$'; then
+# `set -e` aborts on a failing command substitution before the check on
+# $? below ever runs, so each call carries its own `|| true`. git is
+# absent from the simulator image, where a container build runs: without
+# this the script dies here, after linking the ELF and before saying so,
+# and exits 127 on a build that actually succeeded.
+GIT_COMMIT=$(git -C "$BENCHMARK_DIR" rev-parse HEAD 2>&1 || true)
+if ! echo "$GIT_COMMIT" | grep -qE '^[0-9a-f]{40}$'; then
     GIT_COMMIT="unknown"
 fi
-GIT_BRANCH=$(git -C "$BENCHMARK_DIR" rev-parse --abbrev-ref HEAD 2>&1)
-if [ $? -ne 0 ] || echo "$GIT_BRANCH" | grep -qE '^fatal:|ambiguous'; then
+GIT_BRANCH=$(git -C "$BENCHMARK_DIR" rev-parse --abbrev-ref HEAD 2>&1 || true)
+if [ -z "$GIT_BRANCH" ] || echo "$GIT_BRANCH" | grep -qE '^fatal:|ambiguous|not found'; then
     GIT_BRANCH="unknown"
 fi
 if git -C "$BENCHMARK_DIR" diff --quiet HEAD 2>/dev/null; then
