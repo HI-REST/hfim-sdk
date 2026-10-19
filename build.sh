@@ -2,7 +2,13 @@
 # HFIM SDK build - compiles a benchmark into an injectable ELF
 #
 # Usage:
-#   ./build.sh <benchmark_dir> [--arch riscv64|aarch64] [--startup <dir>]
+#   ./build.sh <benchmark_dir> [--arch riscv64|aarch64] [--target qemu-bare|gem5-se]
+#              [--startup <dir>] [--optflag <level>] [--runtime <name>]
+#              [--toolchain <name>]
+#
+# --optflag, --runtime and --toolchain are the Build Settings. hfim run
+# passes the ones a campaign resolves (the campaign's own value, else the
+# benchmark's fim.yaml); run by hand, build.sh reads fim.yaml itself.
 #
 # For C projects:   detects *.c / *.s / *.S files, links with SDK startup + fim_instrumentation.c
 # For Rust projects: detects Cargo.toml, builds with cargo + target spec
@@ -21,12 +27,21 @@ ARCH="riscv64"
 TARGET="qemu-bare"   # qemu-bare = bare-metal QEMU virt | gem5-se = gem5 SE-mode Linux userspace
 BENCHMARK_DIR=""
 STARTUP_DIR_OPT=""
-# Optimization level. Precedence: OPTFLAG env > fim.yaml build_optflag > O1
-# default (FIM's historical setting). Matching an external simulator's build
-# (e.g. -Og to reproduce SOFIA's xpack build for cross-sim parity) only changes
-# the compile; FIM is binary-agnostic and the injection path is unaffected.
+# Build Settings. Precedence, highest first:
+#   optimisation level: OPTFLAG env > --optflag > fim.yaml build_optflag > O1
+#   toolchain:          RISCV_CC / AARCH64_CC env > --toolchain > fim.yaml
+#                       build_toolchain > the usual compiler names on PATH
+#   runtime:            --runtime > fim.yaml build_runtime > nostdlib
+# The environment is the operator's explicit override, so it stays on top;
+# hfim-core records OPTFLAG as a Build Input for the same reason. Matching an
+# external simulator's build (e.g. -Og to reproduce SOFIA's xpack build for
+# cross-sim parity) only changes the compile; FIM is binary-agnostic and the
+# injection path is unaffected.
 if [ -n "${OPTFLAG:-}" ]; then OPTFLAG_ENV_SET=1; fi
 OPTFLAG="${OPTFLAG:-O1}"
+OPT_ARG=""
+RUNTIME_ARG=""
+TOOLCHAIN_ARG=""
 
 # Parse args
 while [[ $# -gt 0 ]]; do
@@ -34,8 +49,12 @@ while [[ $# -gt 0 ]]; do
         --arch) ARCH="$2"; shift 2 ;;
         --target) TARGET="$2"; shift 2 ;;
         --startup) STARTUP_DIR_OPT="$2"; shift 2 ;;
+        --optflag) OPT_ARG="$2"; shift 2 ;;
+        --runtime) RUNTIME_ARG="$2"; shift 2 ;;
+        --toolchain) TOOLCHAIN_ARG="$2"; shift 2 ;;
         -h|--help)
             echo "Usage: $0 <benchmark_dir> [--arch riscv64|aarch64] [--target qemu-bare|gem5-se] [--startup <dir>]"
+            echo "                   [--optflag <level>] [--runtime nostdlib|newlib|zephyr] [--toolchain <name>]"
             exit 0 ;;
         *) BENCHMARK_DIR="$1"; shift ;;
     esac
@@ -58,10 +77,12 @@ mkdir -p "$BUILD_DIR"
 # builds it identically to an external simulator (e.g. SOFIA's xpack -Og)
 # for cross-sim parity, without touching shared server env. Keys:
 #   build_toolchain: <name>          -> resolved to a gcc, see _resolve_toolchain
-#   build_optflag:   Og|O0|O1|O2|... -> OPTFLAG (without the leading dash)
-# An env var of the same purpose still wins (explicit operator override).
-# fim.yaml is already part of the rebuild hash, so changing either key
-# retriggers a rebuild on its own.
+#   build_optflag:   Og|O0|O1|O2|... -> OPTFLAG (a leading dash is accepted)
+#   build_runtime:   nostdlib|newlib|zephyr
+# The matching --optflag/--toolchain/--runtime argument overrides each, and
+# an env var of the same purpose still wins over both (explicit operator
+# override). The settings in effect are part of the rebuild hash, so
+# changing any of them, wherever it comes from, retriggers a rebuild.
 _yaml_scalar() {  # _yaml_scalar <key> <file>
     sed -n "s/^[[:space:]]*$1:[[:space:]]*//p" "$2" 2>/dev/null \
         | head -1 | sed 's/[[:space:]]*#.*$//; s/^["'"'"']//; s/["'"'"']$//'
@@ -105,23 +126,31 @@ _resolve_crt0() {  # _resolve_crt0 <cc> <march> <mabi> -> prints crt0.o path or 
 }
 
 _FIM_YAML="${BENCHMARK_DIR}/fim.yaml"
+_yaml_tc="" _yaml_opt="" _yaml_rt=""
 if [ -f "$_FIM_YAML" ]; then
     _yaml_tc="$(_yaml_scalar build_toolchain "$_FIM_YAML")"
     _yaml_opt="$(_yaml_scalar build_optflag "$_FIM_YAML")"
     _yaml_rt="$(_yaml_scalar build_runtime "$_FIM_YAML")"
-    [ -n "$_yaml_rt" ] && BUILD_RUNTIME="$_yaml_rt"
-    if [ -n "$_yaml_tc" ] && [ -z "${RISCV_CC:-}" ] && [ -z "${AARCH64_CC:-}" ]; then
-        _tc_path="$(_resolve_toolchain "$_yaml_tc")"
-        if [ -z "$_tc_path" ]; then
-            echo "Error: build_toolchain '$_yaml_tc' not found in ${SDK_DIR}/toolchains/ or on PATH" >&2
-            exit 1
-        fi
-        if [ "$ARCH" = "aarch64" ]; then AARCH64_CC="$_tc_path"; else RISCV_CC="$_tc_path"; fi
-    fi
-    if [ -n "$_yaml_opt" ] && [ -z "${OPTFLAG_ENV_SET:-}" ]; then
-        OPTFLAG="$_yaml_opt"
-    fi
 fi
+_tc_name="${TOOLCHAIN_ARG:-$_yaml_tc}"
+_opt="${OPT_ARG:-$_yaml_opt}"
+_rt="${RUNTIME_ARG:-$_yaml_rt}"
+[ -n "$_rt" ] && BUILD_RUNTIME="$_rt"
+if [ -n "$_tc_name" ] && [ -z "${RISCV_CC:-}" ] && [ -z "${AARCH64_CC:-}" ]; then
+    # `|| true`: under set -e a failed lookup would end the script here,
+    # silently, before the message below says why.
+    _tc_path="$(_resolve_toolchain "$_tc_name" || true)"
+    if [ -z "$_tc_path" ]; then
+        echo "Error: build_toolchain '$_tc_name' not found in ${SDK_DIR}/toolchains/ or on PATH" >&2
+        exit 1
+    fi
+    if [ "$ARCH" = "aarch64" ]; then AARCH64_CC="$_tc_path"; else RISCV_CC="$_tc_path"; fi
+fi
+if [ -n "$_opt" ] && [ -z "${OPTFLAG_ENV_SET:-}" ]; then
+    OPTFLAG="$_opt"
+fi
+# The flag is written as -${OPTFLAG}, so `-O2` and `O2` both mean -O2.
+OPTFLAG="${OPTFLAG#-}"
 
 # ELF naming:
 #   qemu-bare → <name>_<arch>.elf       (legacy, unchanged for QEMU campaigns)
@@ -162,17 +191,23 @@ FIM_SRC_SE="${SDK_DIR}/src/fim_instrumentation_se.c"
 # memcpy/memset (incl. compiler-lowered __builtin_*) link without libc.
 FIM_CSTRING="${SDK_DIR}/src/c_string.c"
 
-# ─── Skip rebuild if source unchanged ─────────────────────────────
-# Compare source hash against the last build's hash stored in .build_hash
-HASH_FILE="${BUILD_DIR}/.build_hash_${ARCH}"
-if [ -f "$ELF_CHECK" ] && [ -f "$HASH_FILE" ]; then
-    # Hash all source files that affect the build (benchmark + SDK)
-    CURRENT_HASH=$( { find "$BENCHMARK_DIR" -maxdepth 2 \( -name "*.c" -o -name "*.s" -o -name "*.S" -o -name "*.rs" -o -name "*.h" -o -name "Cargo.toml" -o -name "fim.yaml" \) \
+# ─── Skip rebuild if nothing that decides the build changed ────────
+# The sources (benchmark + SDK) and the Build Settings in effect: a build
+# asked for at -O2 over an -O1 ELF of unchanged sources is not up to date.
+# The same function computes the hash checked here and the one saved after
+# a build, so the two cannot disagree.
+_build_hash() {
+    { find "$BENCHMARK_DIR" -maxdepth 2 \( -name "*.c" -o -name "*.s" -o -name "*.S" -o -name "*.rs" -o -name "*.h" -o -name "Cargo.toml" -o -name "fim.yaml" \) \
         -exec sha256sum {} \; 2>/dev/null; \
         sha256sum "${BARE_DIR}/start.S" "${BARE_DIR}/link.ld" "${BARE_DIR}/crt_shim_newlib.S" "${BARE_DIR}/link_newlib.ld" "$FIM_INCLUDE/hfim.h" "$FIM_SRC" "$FIM_CSTRING" 2>/dev/null; \
         [ -f "${BENCHMARK_DIR}/zephyr.elf" ] && sha256sum "${BENCHMARK_DIR}/zephyr.elf" 2>/dev/null; \
+        echo "settings target=${TARGET} optflag=${OPTFLAG} runtime=${BUILD_RUNTIME} riscv_cc=${RISCV_CC:-} aarch64_cc=${AARCH64_CC:-}"; \
         true; \
-    } | sort | sha256sum | cut -d' ' -f1)
+    } | sort | sha256sum | cut -d' ' -f1
+}
+HASH_FILE="${BUILD_DIR}/.build_hash_${ARCH}"
+if [ -f "$ELF_CHECK" ] && [ -f "$HASH_FILE" ]; then
+    CURRENT_HASH=$(_build_hash)
     SAVED_HASH=$(cat "$HASH_FILE" 2>/dev/null)
     if [ "$CURRENT_HASH" = "$SAVED_HASH" ]; then
         echo "Up to date: ${NAME}_${ARCH}.elf (no source changes)"
@@ -219,6 +254,10 @@ case "$ARCH" in
             # never has to know it exists. HFIM_SDK_IN_CONTAINER guards against
             # infinite re-entry if that image somehow also lacks the compiler.
             echo "no RISC-V GCC on PATH; building inside hfim-sim-qemu instead"
+            # The settings resolved here go in as arguments: the container
+            # sees neither this shell's OPTFLAG nor the --optflag/--runtime
+            # given to it, and would otherwise build with fim.yaml's.
+            SETTING_ARGS=(--optflag "$OPTFLAG" --runtime "$BUILD_RUNTIME")
             # Mount the common ancestor of the SDK and the benchmark so both
             # keep the same relative layout inside the container that
             # _find_startup's ../../ walk (below) depends on.
@@ -231,7 +270,7 @@ case "$ARCH" in
                 # One mount keeps the relative layout _find_startup walks.
                 REL_SDK="${SDK_DIR#$MOUNT_ROOT/}"
                 REL_BENCH="${BENCHMARK_DIR#$MOUNT_ROOT/}"
-                CONTAINER_ARGS=(/w/"${REL_BENCH}" --arch "$ARCH" --target "$TARGET")
+                CONTAINER_ARGS=(/w/"${REL_BENCH}" --arch "$ARCH" --target "$TARGET" "${SETTING_ARGS[@]}")
                 [ -n "$STARTUP_DIR_OPT" ] && CONTAINER_ARGS+=(--startup "/w/${STARTUP_DIR_OPT#$MOUNT_ROOT/}")
                 exec docker run --rm -v "$MOUNT_ROOT:/w" -e HFIM_SDK_IN_CONTAINER=1 \
                     hfim-sim-qemu:latest \
@@ -245,7 +284,7 @@ case "$ARCH" in
             # still finds what it expects.
             BENCH_ROOT="$(cd "$BENCHMARK_DIR/../.." && pwd)"
             REL_BENCH="${BENCHMARK_DIR#$BENCH_ROOT/}"
-            CONTAINER_ARGS=(/w/"${REL_BENCH}" --arch "$ARCH" --target "$TARGET")
+            CONTAINER_ARGS=(/w/"${REL_BENCH}" --arch "$ARCH" --target "$TARGET" "${SETTING_ARGS[@]}")
             [ -n "$STARTUP_DIR_OPT" ] && CONTAINER_ARGS+=(--startup "/w/${STARTUP_DIR_OPT#$BENCH_ROOT/}")
             exec docker run --rm \
                 -v "$BENCH_ROOT:/w" -v "$SDK_DIR:/sdk:ro" \
@@ -419,7 +458,7 @@ else
             echo "Error: build_runtime: newlib is only wired for riscv64"
             exit 1
         fi
-        CRT0="$(_resolve_crt0 "$CC" rv64imafdc lp64d)"
+        CRT0="$(_resolve_crt0 "$CC" rv64imafdc lp64d || true)"
         if [ -z "$CRT0" ]; then
             echo "Error: build_runtime: newlib needs crt0.o for rv64imafdc/lp64d;"
             echo "       the toolchain '$CC' has no matching newlib multilib"
@@ -512,12 +551,8 @@ else
 fi
 rm -f "$PROV_TMP"
 
-# Save source hash for incremental build detection
-CURRENT_HASH=$( { find "$BENCHMARK_DIR" -maxdepth 2 \( -name "*.c" -o -name "*.s" -o -name "*.S" -o -name "*.rs" -o -name "*.h" -o -name "Cargo.toml" -o -name "fim.yaml" \) \
-    -exec sha256sum {} \; 2>/dev/null; \
-    sha256sum "${BARE_DIR}/start.S" "${BARE_DIR}/link.ld" "${BARE_DIR}/crt_shim_newlib.S" "${BARE_DIR}/link_newlib.ld" "$FIM_INCLUDE/hfim.h" "$FIM_SRC" "$FIM_CSTRING" 2>/dev/null; \
-} | sort | sha256sum | cut -d' ' -f1)
-echo "$CURRENT_HASH" > "${BUILD_DIR}/.build_hash_${ARCH}"
+# Save the build hash for incremental build detection
+_build_hash > "${BUILD_DIR}/.build_hash_${ARCH}"
 
 # Show symbols
 echo ""
