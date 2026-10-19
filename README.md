@@ -54,6 +54,20 @@ third case applies with nothing to configure.
 `--target gem5-se` needs none of it: gem5's system-emulation mode loads
 the ELF and emulates Linux syscalls, so there is no machine to bring up.
 
+## Run by hand, run by hfim-core
+
+Run by hand, the script reads the Build Settings it is not given
+(`build_optflag`, `build_runtime`, `build_toolchain`) from the
+benchmark's `fim.yaml`, and `OPTFLAG`, `RISCV_CC`, `AARCH64_CC` and
+`HFIM_STARTUP` in the environment override them.
+
+hfim-core runs it with `--settings-given`: every setting is an argument
+(`--optflag`, `--runtime`, `--startup`, and `--cc` for the compiler its
+Build Record fingerprints), and the script reads neither `fim.yaml` nor
+those variables. A setting left out is an error. `--print-settings`
+prints what a run would use and exits without compiling, so it works on
+a machine with no cross compiler.
+
 ## Targets and toolchains
 
 | Target | Produces | Needs |

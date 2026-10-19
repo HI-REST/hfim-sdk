@@ -4,11 +4,19 @@
 # Usage:
 #   ./build.sh <benchmark_dir> [--arch riscv64|aarch64] [--target qemu-bare|gem5-se]
 #              [--startup <dir>] [--optflag <level>] [--runtime <name>]
-#              [--toolchain <name>]
+#              [--toolchain <name>] [--cc <compiler>]
+#              [--settings-given] [--print-settings]
 #
-# --optflag, --runtime and --toolchain are the Build Settings. hfim run
-# passes the ones a campaign resolves (the campaign's own value, else the
-# benchmark's fim.yaml); run by hand, build.sh reads fim.yaml itself.
+# --optflag, --runtime and --toolchain are the Build Settings. Run by hand,
+# build.sh reads the ones not given from the benchmark's fim.yaml, and the
+# environment (OPTFLAG, RISCV_CC, AARCH64_CC, HFIM_STARTUP) overrides them.
+#
+# --settings-given makes the build a function of its arguments alone, the
+# way hfim-core runs it: no fim.yaml, no environment, and --optflag,
+# --runtime and (for qemu-bare) --startup must be given. --cc names the
+# compiler; hfim-core passes the one its Build Record fingerprints.
+# --print-settings prints the settings in effect and exits without
+# compiling (no compiler needed).
 #
 # For C projects:   detects *.c / *.s / *.S files, links with SDK startup + fim_instrumentation.c
 # For Rust projects: detects Cargo.toml, builds with cargo + target spec
@@ -42,6 +50,9 @@ OPTFLAG="${OPTFLAG:-O1}"
 OPT_ARG=""
 RUNTIME_ARG=""
 TOOLCHAIN_ARG=""
+CC_ARG=""
+SETTINGS_GIVEN=""
+PRINT_SETTINGS=""
 
 # Parse args
 while [[ $# -gt 0 ]]; do
@@ -52,9 +63,13 @@ while [[ $# -gt 0 ]]; do
         --optflag) OPT_ARG="$2"; shift 2 ;;
         --runtime) RUNTIME_ARG="$2"; shift 2 ;;
         --toolchain) TOOLCHAIN_ARG="$2"; shift 2 ;;
+        --cc) CC_ARG="$2"; shift 2 ;;
+        --settings-given) SETTINGS_GIVEN=1; shift ;;
+        --print-settings) PRINT_SETTINGS=1; shift ;;
         -h|--help)
             echo "Usage: $0 <benchmark_dir> [--arch riscv64|aarch64] [--target qemu-bare|gem5-se] [--startup <dir>]"
             echo "                   [--optflag <level>] [--runtime nostdlib|newlib|zephyr] [--toolchain <name>]"
+            echo "                   [--cc <compiler>] [--settings-given] [--print-settings]"
             exit 0 ;;
         *) BENCHMARK_DIR="$1"; shift ;;
     esac
@@ -64,6 +79,28 @@ if [ -z "$BENCHMARK_DIR" ]; then
     echo "Error: specify benchmark directory"
     echo "Usage: $0 <benchmark_dir> [--arch riscv64|aarch64]"
     exit 1
+fi
+
+# --settings-given: the arguments are the whole input. Neither fim.yaml nor
+# the environment may change the build, and a setting left out is an error
+# rather than a default this script picks.
+if [ -n "$SETTINGS_GIVEN" ]; then
+    unset OPTFLAG_ENV_SET RISCV_CC AARCH64_CC HFIM_STARTUP
+    MISSING=()
+    [ -z "$OPT_ARG" ] && MISSING+=(--optflag)
+    [ -z "$RUNTIME_ARG" ] && MISSING+=(--runtime)
+    if [ "$TARGET" = "qemu-bare" ] && [ -z "$STARTUP_DIR_OPT" ] && [ "$RUNTIME_ARG" != "zephyr" ]; then
+        MISSING+=(--startup)
+    fi
+    if [ ${#MISSING[@]} -gt 0 ]; then
+        echo "Error: --settings-given needs ${MISSING[*]}" >&2
+        exit 2
+    fi
+    OPTFLAG="$OPT_ARG"
+fi
+# --cc names the compiler, over RISCV_CC / AARCH64_CC and any toolchain name.
+if [ -n "$CC_ARG" ]; then
+    if [ "$ARCH" = "aarch64" ]; then AARCH64_CC="$CC_ARG"; else RISCV_CC="$CC_ARG"; fi
 fi
 
 # Resolve paths
@@ -83,9 +120,9 @@ mkdir -p "$BUILD_DIR"
 # an env var of the same purpose still wins over both (explicit operator
 # override). The settings in effect are part of the rebuild hash, so
 # changing any of them, wherever it comes from, retriggers a rebuild.
-_yaml_scalar() {  # _yaml_scalar <key> <file>
-    sed -n "s/^[[:space:]]*$1:[[:space:]]*//p" "$2" 2>/dev/null \
-        | head -1 | sed 's/[[:space:]]*#.*$//; s/^["'"'"']//; s/["'"'"']$//'
+_yaml_scalar() {  # _yaml_scalar <key> <file>: a top-level key only, as YAML reads it
+    sed -n "s/^$1:[[:space:]]*//p" "$2" 2>/dev/null \
+        | head -1 | sed 's/[[:space:]]*#.*$//; s/[[:space:]]*$//; s/^["'"'"']//; s/["'"'"']$//'
 }
 
 # Resolve a build_toolchain value to an executable gcc, NO absolute paths in
@@ -127,7 +164,7 @@ _resolve_crt0() {  # _resolve_crt0 <cc> <march> <mabi> -> prints crt0.o path or 
 
 _FIM_YAML="${BENCHMARK_DIR}/fim.yaml"
 _yaml_tc="" _yaml_opt="" _yaml_rt=""
-if [ -f "$_FIM_YAML" ]; then
+if [ -f "$_FIM_YAML" ] && [ -z "$SETTINGS_GIVEN" ]; then
     _yaml_tc="$(_yaml_scalar build_toolchain "$_FIM_YAML")"
     _yaml_opt="$(_yaml_scalar build_optflag "$_FIM_YAML")"
     _yaml_rt="$(_yaml_scalar build_runtime "$_FIM_YAML")"
@@ -136,7 +173,8 @@ _tc_name="${TOOLCHAIN_ARG:-$_yaml_tc}"
 _opt="${OPT_ARG:-$_yaml_opt}"
 _rt="${RUNTIME_ARG:-$_yaml_rt}"
 [ -n "$_rt" ] && BUILD_RUNTIME="$_rt"
-if [ -n "$_tc_name" ] && [ -z "${RISCV_CC:-}" ] && [ -z "${AARCH64_CC:-}" ]; then
+if [ -n "$_tc_name" ] && [ -z "${RISCV_CC:-}" ] && [ -z "${AARCH64_CC:-}" ] \
+   && [ -z "$PRINT_SETTINGS" ]; then
     # `|| true`: under set -e a failed lookup would end the script here,
     # silently, before the message below says why.
     _tc_path="$(_resolve_toolchain "$_tc_name" || true)"
@@ -191,6 +229,18 @@ FIM_SRC_SE="${SDK_DIR}/src/fim_instrumentation_se.c"
 # memcpy/memset (incl. compiler-lowered __builtin_*) link without libc.
 FIM_CSTRING="${SDK_DIR}/src/c_string.c"
 
+if [ -n "$PRINT_SETTINGS" ]; then
+    if [ "$ARCH" = "aarch64" ]; then _cc_given="${AARCH64_CC:-}"; else _cc_given="${RISCV_CC:-}"; fi
+    echo "arch=${ARCH}"
+    echo "target=${TARGET}"
+    echo "optflag=${OPTFLAG}"
+    echo "runtime=${BUILD_RUNTIME}"
+    echo "toolchain=${_tc_name}"
+    echo "cc=${_cc_given}"
+    echo "startup=$([ "$TARGET" = "gem5-se" ] || printf '%s' "$BARE_DIR")"
+    exit 0
+fi
+
 # ─── Skip rebuild if nothing that decides the build changed ────────
 # The sources (benchmark + SDK) and the Build Settings in effect: a build
 # asked for at -O2 over an -O1 ELF of unchanged sources is not up to date.
@@ -235,15 +285,17 @@ _rwx_flag() {
 # Arch-specific compiler settings
 case "$ARCH" in
     riscv64)
-        # Try env var, then common toolchain names
+        # --cc / RISCV_CC, then the usual names on PATH, in the order
+        # hfim-core looks for them (Debian and Ubuntu ship the cross
+        # compiler as riscv64-linux-gnu-gcc; -nostdlib builds run on it).
         if [ -n "${RISCV_CC:-}" ]; then
             CC="$RISCV_CC"
         elif command -v riscv64-unknown-elf-gcc &>/dev/null; then
             CC="riscv64-unknown-elf-gcc"
         elif command -v riscv64-unknown-linux-gnu-gcc &>/dev/null; then
             CC="riscv64-unknown-linux-gnu-gcc"
-        elif [ -x "~/xuantie/Xuantie-900-gcc-linux-6.6.0-glibc-x86_64-V3.0.1/bin/riscv64-unknown-linux-gnu-gcc" ]; then
-            CC="~/xuantie/Xuantie-900-gcc-linux-6.6.0-glibc-x86_64-V3.0.1/bin/riscv64-unknown-linux-gnu-gcc"
+        elif command -v riscv64-linux-gnu-gcc &>/dev/null; then
+            CC="riscv64-linux-gnu-gcc"
         elif [ -z "${HFIM_SDK_IN_CONTAINER:-}" ] && command -v docker &>/dev/null \
              && docker image inspect hfim-sim-qemu:latest &>/dev/null; then
             # No cross-compiler on the host, but the QEMU package image carries
@@ -258,6 +310,7 @@ case "$ARCH" in
             # sees neither this shell's OPTFLAG nor the --optflag/--runtime
             # given to it, and would otherwise build with fim.yaml's.
             SETTING_ARGS=(--optflag "$OPTFLAG" --runtime "$BUILD_RUNTIME")
+            [ -n "$SETTINGS_GIVEN" ] && SETTING_ARGS+=(--settings-given)
             # Mount the common ancestor of the SDK and the benchmark so both
             # keep the same relative layout inside the container that
             # _find_startup's ../../ walk (below) depends on.
@@ -435,6 +488,7 @@ else
     fi
 
     echo "  Sources: $(echo $C_FILES | xargs -n1 basename | tr '\n' ' ')"
+    echo "  CC:      $CC"
 
     if [ "$TARGET" = "gem5-se" ]; then
         # gem5 SE-mode Linux userspace: rely on libc-provided _start + crt.
