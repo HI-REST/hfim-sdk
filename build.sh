@@ -4,7 +4,7 @@
 # Usage:
 #   ./build.sh <benchmark_dir> [--arch riscv64|aarch64] [--startup <dir>]
 #
-# For C projects:   detects *.c files, links with SDK startup + fim_instrumentation.c
+# For C projects:   detects *.c / *.s / *.S files, links with SDK startup + fim_instrumentation.c
 # For Rust projects: detects Cargo.toml, builds with cargo + target spec
 #
 # Output: <benchmark_dir>/build/<name>_<arch>.elf
@@ -167,7 +167,7 @@ FIM_CSTRING="${SDK_DIR}/src/c_string.c"
 HASH_FILE="${BUILD_DIR}/.build_hash_${ARCH}"
 if [ -f "$ELF_CHECK" ] && [ -f "$HASH_FILE" ]; then
     # Hash all source files that affect the build (benchmark + SDK)
-    CURRENT_HASH=$( { find "$BENCHMARK_DIR" -maxdepth 2 \( -name "*.c" -o -name "*.rs" -o -name "*.h" -o -name "Cargo.toml" -o -name "fim.yaml" \) \
+    CURRENT_HASH=$( { find "$BENCHMARK_DIR" -maxdepth 2 \( -name "*.c" -o -name "*.s" -o -name "*.S" -o -name "*.rs" -o -name "*.h" -o -name "Cargo.toml" -o -name "fim.yaml" \) \
         -exec sha256sum {} \; 2>/dev/null; \
         sha256sum "${BARE_DIR}/start.S" "${BARE_DIR}/link.ld" "${BARE_DIR}/crt_shim_newlib.S" "${BARE_DIR}/link_newlib.ld" "$FIM_INCLUDE/hfim.h" "$FIM_SRC" "$FIM_CSTRING" 2>/dev/null; \
         [ -f "${BENCHMARK_DIR}/zephyr.elf" ] && sha256sum "${BENCHMARK_DIR}/zephyr.elf" 2>/dev/null; \
@@ -360,30 +360,35 @@ else
         exit 1
     fi
 
-    # Top-level entry .c: prefer main.c, else the single top-level .c.
-    # A benchmark may ALSO keep extra translation units under src/ (e.g. a
-    # SOFIA HLH port with src/aes.c) -- those are compiled in alongside, so
-    # "multiple .c" is only an error at the TOP level (ambiguous entry point).
+    # Top-level entry: prefer main.c, else the single top-level source,
+    # C or assembly. A whole program may arrive as one .s (a protection
+    # tool's output, main included). A benchmark may ALSO keep extra
+    # translation units under src/; those are compiled in alongside, so
+    # more than one source is only an error at the TOP level (ambiguous
+    # entry point).
     if [ -f "${BENCHMARK_DIR}/main.c" ]; then
         C_FILES="${BENCHMARK_DIR}/main.c"
     else
-        C_COUNT=$(find "$BENCHMARK_DIR" -maxdepth 1 -name "*.c" | wc -l)
+        TOP_SRC=$(find "$BENCHMARK_DIR" -maxdepth 1 \( -name "*.c" -o -name "*.s" -o -name "*.S" \) | sort)
+        C_COUNT=$(printf '%s' "$TOP_SRC" | grep -c . || true)
         if [ "$C_COUNT" -eq 1 ]; then
-            C_FILES=$(find "$BENCHMARK_DIR" -maxdepth 1 -name "*.c")
+            C_FILES="$TOP_SRC"
         elif [ "$C_COUNT" -gt 1 ]; then
-            echo "Error: multiple .c files found — create a main.c or specify which to build"
-            find "$BENCHMARK_DIR" -maxdepth 1 -name "*.c" -exec basename {} \;
+            echo "Error: multiple top-level sources found - create a main.c or move the rest under src/"
+            printf '%s\n' "$TOP_SRC" | xargs -n1 basename
             exit 1
         else
-            echo "Error: no .c files found in ${BENCHMARK_DIR}"
+            echo "Error: no .c, .s or .S source found in ${BENCHMARK_DIR}"
             exit 1
         fi
     fi
 
-    # Pull in any additional translation units under src/.
+    # Pull in any additional translation units under src/: C, and
+    # assembly (.s as-is, .S through the preprocessor), such as the output
+    # of a protection tool that rewrites the code under test.
     SRC_INC=""
     if [ -d "${BENCHMARK_DIR}/src" ]; then
-        SRC_C=$(find "${BENCHMARK_DIR}/src" -maxdepth 1 -name "*.c")
+        SRC_C=$(find "${BENCHMARK_DIR}/src" -maxdepth 1 \( -name "*.c" -o -name "*.s" -o -name "*.S" \) | sort)
         if [ -n "$SRC_C" ]; then
             C_FILES="${C_FILES} ${SRC_C}"
         fi
@@ -508,7 +513,7 @@ fi
 rm -f "$PROV_TMP"
 
 # Save source hash for incremental build detection
-CURRENT_HASH=$( { find "$BENCHMARK_DIR" -maxdepth 2 \( -name "*.c" -o -name "*.rs" -o -name "*.h" -o -name "Cargo.toml" -o -name "fim.yaml" \) \
+CURRENT_HASH=$( { find "$BENCHMARK_DIR" -maxdepth 2 \( -name "*.c" -o -name "*.s" -o -name "*.S" -o -name "*.rs" -o -name "*.h" -o -name "Cargo.toml" -o -name "fim.yaml" \) \
     -exec sha256sum {} \; 2>/dev/null; \
     sha256sum "${BARE_DIR}/start.S" "${BARE_DIR}/link.ld" "${BARE_DIR}/crt_shim_newlib.S" "${BARE_DIR}/link_newlib.ld" "$FIM_INCLUDE/hfim.h" "$FIM_SRC" "$FIM_CSTRING" 2>/dev/null; \
 } | sort | sha256sum | cut -d' ' -f1)

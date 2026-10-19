@@ -24,6 +24,26 @@ begins and where its serial port is, so they belong to the platform and
 travel with the template. This repository is board-agnostic, which is
 what lets one copy serve every board.
 
+## What a benchmark directory holds
+
+The entry point is `main.c`. Without one, the single source at the top of
+the directory is the entry point, and it may be C or assembly: a
+protection tool that rewrites a whole program can hand over one `.s`
+with `main` inside it, and that file builds as it is. More than one
+top-level source, and no `main.c`, is an error, because nothing says
+which one is the program.
+
+Anything under `src/` is compiled in alongside the entry point: `.c`,
+`.s` as it is, and `.S` through the preprocessor. That is where a tool's
+output goes when the benchmark keeps its own `main.c` around it. Every
+one of these files counts toward the build hash, so editing any of them
+rebuilds the ELF.
+
+Assembly from LLVM must carry DWARF 4 debug information, not 5
+(`-gdwarf-4` when the IR is made). The assembler in the toolchain image,
+GNU as 2.40, rejects the DWARF 5 line tables that clang and llc write by
+default.
+
 ## Where the startup comes from
 
 For a bare-metal target the script needs boot code. It looks, in order,
