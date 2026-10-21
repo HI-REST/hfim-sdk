@@ -7,14 +7,17 @@
 #              [--toolchain <name>] [--cc <compiler>]
 #              [--settings-given] [--print-settings]
 #
-# --optflag, --runtime and --toolchain are the Build Settings. Run by hand,
-# build.sh reads the ones not given from the benchmark's fim.yaml, and the
-# environment (OPTFLAG, RISCV_CC, AARCH64_CC, HFIM_STARTUP) overrides them.
+# --optflag, --runtime and --toolchain are the Build Settings, and they come
+# from the arguments only: a setting not given takes its default (O1,
+# nostdlib, the usual compiler names on PATH). The benchmark's fim.yaml is
+# never read; what a benchmark is built with is the campaign's to say, and
+# hfim-core passes it as arguments. Run by hand, the environment (OPTFLAG,
+# RISCV_CC, AARCH64_CC, HFIM_STARTUP) still overrides them.
 #
 # --settings-given makes the build a function of its arguments alone, the
-# way hfim-core runs it: no fim.yaml, no environment, and --optflag,
-# --runtime and (for qemu-bare) --startup must be given. --cc names the
-# compiler; hfim-core passes the one its Build Record fingerprints.
+# way hfim-core runs it: no environment, and --optflag, --runtime and (for
+# qemu-bare) --startup must be given. --cc names the compiler; hfim-core
+# passes the one its Build Record fingerprints.
 # --print-settings prints the settings in effect and exits without
 # compiling (no compiler needed).
 #
@@ -36,10 +39,10 @@ TARGET="qemu-bare"   # qemu-bare = bare-metal QEMU virt | gem5-se = gem5 SE-mode
 BENCHMARK_DIR=""
 STARTUP_DIR_OPT=""
 # Build Settings. Precedence, highest first:
-#   optimisation level: OPTFLAG env > --optflag > fim.yaml build_optflag > O1
-#   toolchain:          RISCV_CC / AARCH64_CC env > --toolchain > fim.yaml
-#                       build_toolchain > the usual compiler names on PATH
-#   runtime:            --runtime > fim.yaml build_runtime > nostdlib
+#   optimisation level: OPTFLAG env > --optflag > O1
+#   toolchain:          --cc > RISCV_CC / AARCH64_CC env > --toolchain
+#                       > the usual compiler names on PATH
+#   runtime:            --runtime > nostdlib
 # The environment is the operator's explicit override, so it stays on top;
 # hfim-core records OPTFLAG as a Build Input for the same reason. Matching an
 # external simulator's build (e.g. -Og to reproduce SOFIA's xpack build for
@@ -81,9 +84,9 @@ if [ -z "$BENCHMARK_DIR" ]; then
     exit 1
 fi
 
-# --settings-given: the arguments are the whole input. Neither fim.yaml nor
-# the environment may change the build, and a setting left out is an error
-# rather than a default this script picks.
+# --settings-given: the arguments are the whole input. The environment may
+# not change the build, and a setting left out is an error rather than a
+# default this script picks.
 if [ -n "$SETTINGS_GIVEN" ]; then
     unset OPTFLAG_ENV_SET RISCV_CC AARCH64_CC HFIM_STARTUP
     MISSING=()
@@ -109,24 +112,14 @@ NAME="$(basename "$BENCHMARK_DIR")"
 BUILD_DIR="${BENCHMARK_DIR}/build"
 mkdir -p "$BUILD_DIR"
 
-# ─── Per-benchmark build overrides from fim.yaml ──────────────────
-# A benchmark may pin the toolchain and optimization level so the server
-# builds it identically to an external simulator (e.g. SOFIA's xpack -Og)
-# for cross-sim parity, without touching shared server env. Keys:
-#   build_toolchain: <name>          -> resolved to a gcc, see _resolve_toolchain
-#   build_optflag:   Og|O0|O1|O2|... -> OPTFLAG (a leading dash is accepted)
-#   build_runtime:   nostdlib|newlib|zephyr
-# The matching --optflag/--toolchain/--runtime argument overrides each, and
-# an env var of the same purpose still wins over both (explicit operator
-# override). The settings in effect are part of the rebuild hash, so
-# changing any of them, wherever it comes from, retriggers a rebuild.
-_yaml_scalar() {  # _yaml_scalar <key> <file>: a top-level key only, as YAML reads it
-    sed -n "s/^$1:[[:space:]]*//p" "$2" 2>/dev/null \
-        | head -1 | sed 's/[[:space:]]*#.*$//; s/[[:space:]]*$//; s/^["'"'"']//; s/["'"'"']$//'
-}
+# Build Settings come from the arguments; see the precedence above. A
+# setting a benchmark needs (e.g. SOFIA's xpack -Og for cross-sim parity)
+# is stated by its campaign, and hfim-core passes it here as an argument.
+# The settings in effect are part of the rebuild hash, so changing any of
+# them retriggers a rebuild.
 
-# Resolve a build_toolchain value to an executable gcc, NO absolute paths in
-# fim.yaml. Lookup order:
+# Resolve a --toolchain name to an executable gcc, so a campaign names a
+# toolchain and never records its absolute path. Lookup order:
 #   1. sdk/toolchains/<name>            (a symlink to the real gcc binary)
 #   2. sdk/toolchains/<name>/bin/<name>-gcc OR <name>/bin/*-gcc (linked dir)
 #   3. <name> already on PATH
@@ -162,30 +155,21 @@ _resolve_crt0() {  # _resolve_crt0 <cc> <march> <mabi> -> prints crt0.o path or 
     [ -n "$p" ] && [ -f "$p" ] && [ "$p" != "crt0.o" ] && printf '%s' "$p"
 }
 
-_FIM_YAML="${BENCHMARK_DIR}/fim.yaml"
-_yaml_tc="" _yaml_opt="" _yaml_rt=""
-if [ -f "$_FIM_YAML" ] && [ -z "$SETTINGS_GIVEN" ]; then
-    _yaml_tc="$(_yaml_scalar build_toolchain "$_FIM_YAML")"
-    _yaml_opt="$(_yaml_scalar build_optflag "$_FIM_YAML")"
-    _yaml_rt="$(_yaml_scalar build_runtime "$_FIM_YAML")"
-fi
-_tc_name="${TOOLCHAIN_ARG:-$_yaml_tc}"
-_opt="${OPT_ARG:-$_yaml_opt}"
-_rt="${RUNTIME_ARG:-$_yaml_rt}"
-[ -n "$_rt" ] && BUILD_RUNTIME="$_rt"
+_tc_name="$TOOLCHAIN_ARG"
+[ -n "$RUNTIME_ARG" ] && BUILD_RUNTIME="$RUNTIME_ARG"
 if [ -n "$_tc_name" ] && [ -z "${RISCV_CC:-}" ] && [ -z "${AARCH64_CC:-}" ] \
    && [ -z "$PRINT_SETTINGS" ]; then
     # `|| true`: under set -e a failed lookup would end the script here,
     # silently, before the message below says why.
     _tc_path="$(_resolve_toolchain "$_tc_name" || true)"
     if [ -z "$_tc_path" ]; then
-        echo "Error: build_toolchain '$_tc_name' not found in ${SDK_DIR}/toolchains/ or on PATH" >&2
+        echo "Error: toolchain '$_tc_name' not found in ${SDK_DIR}/toolchains/ or on PATH" >&2
         exit 1
     fi
     if [ "$ARCH" = "aarch64" ]; then AARCH64_CC="$_tc_path"; else RISCV_CC="$_tc_path"; fi
 fi
-if [ -n "$_opt" ] && [ -z "${OPTFLAG_ENV_SET:-}" ]; then
-    OPTFLAG="$_opt"
+if [ -n "$OPT_ARG" ] && [ -z "${OPTFLAG_ENV_SET:-}" ]; then
+    OPTFLAG="$OPT_ARG"
 fi
 # The flag is written as -${OPTFLAG}, so `-O2` and `O2` both mean -O2.
 OPTFLAG="${OPTFLAG#-}"
@@ -247,7 +231,7 @@ fi
 # The same function computes the hash checked here and the one saved after
 # a build, so the two cannot disagree.
 _build_hash() {
-    { find "$BENCHMARK_DIR" -maxdepth 2 \( -name "*.c" -o -name "*.s" -o -name "*.S" -o -name "*.rs" -o -name "*.h" -o -name "Cargo.toml" -o -name "fim.yaml" \) \
+    { find "$BENCHMARK_DIR" -maxdepth 2 \( -name "*.c" -o -name "*.s" -o -name "*.S" -o -name "*.rs" -o -name "*.h" -o -name "Cargo.toml" \) \
         -exec sha256sum {} \; 2>/dev/null; \
         sha256sum "${BARE_DIR}/start.S" "${BARE_DIR}/link.ld" "${BARE_DIR}/crt_shim_newlib.S" "${BARE_DIR}/link_newlib.ld" "$FIM_INCLUDE/hfim.h" "$FIM_SRC" "$FIM_CSTRING" 2>/dev/null; \
         [ -f "${BENCHMARK_DIR}/zephyr.elf" ] && sha256sum "${BENCHMARK_DIR}/zephyr.elf" 2>/dev/null; \
@@ -308,7 +292,7 @@ case "$ARCH" in
             echo "no RISC-V GCC on PATH; building inside hfim-sim-qemu instead"
             # The settings resolved here go in as arguments: the container
             # sees neither this shell's OPTFLAG nor the --optflag/--runtime
-            # given to it, and would otherwise build with fim.yaml's.
+            # given to it, and would otherwise build with the defaults.
             SETTING_ARGS=(--optflag "$OPTFLAG" --runtime "$BUILD_RUNTIME")
             [ -n "$SETTINGS_GIVEN" ] && SETTING_ARGS+=(--settings-given)
             # Mount the common ancestor of the SDK and the benchmark so both

@@ -56,17 +56,20 @@ the ELF and emulates Linux syscalls, so there is no machine to bring up.
 
 ## Run by hand, run by hfim-core
 
-Run by hand, the script reads the Build Settings it is not given
-(`build_optflag`, `build_runtime`, `build_toolchain`) from the
-benchmark's `fim.yaml`, and `OPTFLAG`, `RISCV_CC`, `AARCH64_CC` and
-`HFIM_STARTUP` in the environment override them.
+The Build Settings are arguments: `--optflag` (default `O1`),
+`--runtime` (default `nostdlib`) and `--toolchain`, or `--cc` to name
+the compiler outright. The script never reads the benchmark's
+`fim.yaml`; a benchmark that needs another runtime or optimisation level
+gets it from its campaign, which hfim-core turns into these arguments.
+Run by hand, `OPTFLAG`, `RISCV_CC`, `AARCH64_CC` and `HFIM_STARTUP` in
+the environment still override them.
 
 hfim-core runs it with `--settings-given`: every setting is an argument
 (`--optflag`, `--runtime`, `--startup`, and `--cc` for the compiler its
-Build Record fingerprints), and the script reads neither `fim.yaml` nor
-those variables. A setting left out is an error. `--print-settings`
-prints what a run would use and exits without compiling, so it works on
-a machine with no cross compiler.
+Build Record fingerprints), and the script reads none of those
+variables. A setting left out is an error. `--print-settings` prints
+what a run would use and exits without compiling, so it works on a
+machine with no cross compiler.
 
 ## Targets and toolchains
 
@@ -77,10 +80,10 @@ a machine with no cross compiler.
 
 Both toolchains ship inside the
 [hfim-sim-qemu](https://github.com/HI-REST/hfim-sim-qemu) image, so a
-build inside that container needs nothing installed on the host. A
-benchmark can pin its own compiler with `build_toolchain` in `fim.yaml`,
-resolved through `toolchains/`, so a campaign never records an absolute
-path.
+build inside that container needs nothing installed on the host.
+`--toolchain <name>` picks a compiler by name, resolved through
+`toolchains/`, so a campaign that pins one (`build_toolchain`) never
+records an absolute path.
 
 ## Provenance
 

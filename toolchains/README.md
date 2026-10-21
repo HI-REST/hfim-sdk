@@ -1,16 +1,17 @@
 # sdk/toolchains
 
-Per-host symlinks to cross-compilers, referenced by logical name from a
-benchmark's `fim.yaml` so the benchmark never carries an absolute path.
+Per-host symlinks to cross-compilers, referenced by logical name so a
+campaign never carries an absolute path.
 
-A `fim.yaml` selects a toolchain by name:
+A campaign selects a toolchain by name, and hfim-core passes it to
+`build.sh` as an argument (by hand, pass `--toolchain <name>`):
 
 ```yaml
 build_toolchain: xpack-riscv-none-elf
 build_optflag: Og
 ```
 
-`sdk/build.sh` resolves that name in order:
+`sdk/build.sh --toolchain <name>` resolves that name in order:
 
 1. `sdk/toolchains/<name>` if it is a symlink/file pointing straight at a `gcc`
 2. `sdk/toolchains/<name>/bin/*-gcc` if `<name>` is a linked toolchain dir
