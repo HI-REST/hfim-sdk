@@ -1,6 +1,9 @@
 # hfim-sdk manifest. Read by hfim-core, and by a template that pins a
 # version so a campaign forked today still builds the same way later.
 name: hfim-sdk
+description: >-
+  HFIM's build script and the fim_init/fim_exit calls that mark the
+  injection window, for bare-metal and gem5-se benchmarks.
 version: 1.4.0             # bump minor when build.sh grows an option a
                            # template may rely on; major when the contract
                            # a benchmark compiles against changes, meaning
