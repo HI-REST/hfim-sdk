@@ -24,14 +24,20 @@
 # For C projects:   detects *.c / *.s / *.S files, links with SDK startup + fim_instrumentation.c
 # For Rust projects: detects Cargo.toml, builds with cargo + target spec
 #
-# Output: <benchmark_dir>/build/<name>_<arch>.elf
+# Output: <benchmark_dir>/build/<name>_<arch>.elf, and beside it
+#         <name>_<arch>.elf.build.json with the build time and git state.
+#
+# A C build is reproducible: the same sources, settings and compiler give
+# the same ELF bytes in any directory, at any time. Nothing time- or
+# VCS-dependent goes into the ELF; that is what the .build.json is for.
 #
 set -euo pipefail
 
 SDK_DIR="$(cd "$(dirname "$0")" && pwd)"
-# Provenance is stamped from the repository the BENCHMARK lives in (a
-# campaign fork), not from the SDK: what a result must be traceable to is
-# the source that produced it.
+
+# The compiler's messages, the order `sort` gives the build hash, and any
+# time the toolchain formats must not depend on who runs the build.
+export LC_ALL=C TZ=UTC
 
 # Defaults
 ARCH="riscv64"
@@ -111,6 +117,20 @@ BENCHMARK_DIR="$(cd "$BENCHMARK_DIR" && pwd)"
 NAME="$(basename "$BENCHMARK_DIR")"
 BUILD_DIR="${BENCHMARK_DIR}/build"
 mkdir -p "$BUILD_DIR"
+
+# The repository the benchmark sits in: the nearest directory holding
+# hfim.yaml, as hfim-core finds it, else ../.. of the benchmarks/<name>
+# layout. Debug information names source files relative to it.
+_repo_root() {  # _repo_root <benchmark_dir> -> prints the repository root
+    local d="$1"
+    while :; do
+        if [ -f "$d/hfim.yaml" ]; then printf '%s' "$d"; return 0; fi
+        [ "$d" = "/" ] && break
+        d="$(dirname "$d")"
+    done
+    cd "$1/../.." && pwd
+}
+REPO_ROOT="$(_repo_root "$BENCHMARK_DIR")"
 
 # Build Settings come from the arguments; see the precedence above. A
 # setting a benchmark needs (e.g. SOFIA's xpack -Og for cross-sim parity)
@@ -226,17 +246,34 @@ if [ -n "$PRINT_SETTINGS" ]; then
 fi
 
 # ─── Skip rebuild if nothing that decides the build changed ────────
-# The sources (benchmark + SDK) and the Build Settings in effect: a build
-# asked for at -O2 over an -O1 ELF of unchanged sources is not up to date.
-# The same function computes the hash checked here and the one saved after
-# a build, so the two cannot disagree.
+# The sources (benchmark, startup, SDK and this script) and the Build
+# Settings in effect: a build asked for at -O2 over an -O1 ELF of unchanged
+# sources is not up to date. The same function computes the hash checked
+# here and the one saved after a build, so the two cannot disagree.
+# Every line is a content hash and a name relative to its own tree, never an
+# absolute path, so the same repository hashes the same wherever it sits.
+# Each part may fail (a startup without the newlib files, as aarch64's has
+# none) without cutting the list short: under set -e a failing sha256sum
+# used to end the group before the settings line, so the settings never
+# reached the hash on such a startup.
+_cc_id() {  # _cc_id <compiler>: its content hash when it resolves to a file, else the name given
+    local p
+    [ -z "$1" ] && return 0
+    p="$(command -v "$1" 2>/dev/null || true)"
+    if [ -n "$p" ] && [ -f "$p" ]; then
+        sha256sum < "$p" | cut -d' ' -f1
+    else
+        printf '%s' "$1"
+    fi
+}
 _build_hash() {
-    { find "$BENCHMARK_DIR" -maxdepth 2 \( -name "*.c" -o -name "*.s" -o -name "*.S" -o -name "*.rs" -o -name "*.h" -o -name "Cargo.toml" \) \
-        -exec sha256sum {} \; 2>/dev/null; \
-        sha256sum "${BARE_DIR}/start.S" "${BARE_DIR}/link.ld" "${BARE_DIR}/crt_shim_newlib.S" "${BARE_DIR}/link_newlib.ld" "$FIM_INCLUDE/hfim.h" "$FIM_SRC" "$FIM_CSTRING" 2>/dev/null; \
-        [ -f "${BENCHMARK_DIR}/zephyr.elf" ] && sha256sum "${BENCHMARK_DIR}/zephyr.elf" 2>/dev/null; \
-        echo "settings target=${TARGET} optflag=${OPTFLAG} runtime=${BUILD_RUNTIME} riscv_cc=${RISCV_CC:-} aarch64_cc=${AARCH64_CC:-}"; \
-        true; \
+    { (cd "$BENCHMARK_DIR" && find . -maxdepth 2 \( -name "*.c" -o -name "*.s" -o -name "*.S" -o -name "*.rs" -o -name "*.h" -o -name "Cargo.toml" -o -name "zephyr.elf" \) \
+            -exec sha256sum {} +) 2>/dev/null || true
+        (cd "$BARE_DIR" && sha256sum start.S link.ld crt_shim_newlib.S link_newlib.ld) 2>/dev/null \
+            | sed 's|  |  startup/|' || true
+        (cd "$SDK_DIR" && sha256sum build.sh include/*.h src/*.c) 2>/dev/null \
+            | sed 's|  |  hfim-sdk/|' || true
+        echo "settings target=${TARGET} optflag=${OPTFLAG} runtime=${BUILD_RUNTIME} riscv_cc=$(_cc_id "${RISCV_CC:-}") aarch64_cc=$(_cc_id "${AARCH64_CC:-}")"
     } | sort | sha256sum | cut -d' ' -f1
 }
 HASH_FILE="${BUILD_DIR}/.build_hash_${ARCH}"
@@ -366,6 +403,92 @@ esac
 
 ELF_OUT="${BUILD_DIR}/${NAME}_${ARCH}${ELF_SUFFIX}.elf"
 
+# ─── Provenance: which commit, read and never guessed ──────────────
+# The git state is that of the repository the BENCHMARK lives in (a
+# campaign fork), not the SDK's: what a result must be traceable to is the
+# source that produced it. None of it enters the ELF; it goes to the
+# .build.json written beside it at the end. Outside a repository the record
+# says so. The simulator image, where hfim-core builds, has no git: there
+# the commit is read from .git's own files and the dirty flag is recorded
+# as unknown rather than guessed.
+_git_dir() {  # _git_dir <dir>: the git directory of the nearest repository above, or nothing
+    local d="$1" g
+    while :; do
+        if [ -d "$d/.git" ]; then printf '%s' "$d/.git"; return 0; fi
+        if [ -f "$d/.git" ]; then   # a worktree or submodule: "gitdir: <path>"
+            g="$(sed -n 's/^gitdir: //p' "$d/.git")"
+            case "$g" in /*) ;; *) g="$d/$g" ;; esac
+            printf '%s' "$g"; return 0
+        fi
+        [ "$d" = "/" ] && return 0
+        d="$(dirname "$d")"
+    done
+}
+_head_commit() {  # _head_commit <git dir>: HEAD's commit read from the files, or nothing
+    local gd="$1" common="$1" head sha="" c
+    if [ -f "$gd/commondir" ]; then
+        c="$(cat "$gd/commondir")"
+        case "$c" in /*) common="$c" ;; *) common="$gd/$c" ;; esac
+    fi
+    head="$(cat "$gd/HEAD" 2>/dev/null || true)"
+    case "$head" in
+        "ref: "*)
+            if [ -f "$common/${head#ref: }" ]; then
+                sha="$(cat "$common/${head#ref: }")"
+            elif [ -f "$common/packed-refs" ]; then
+                sha="$(awk -v r="${head#ref: }" '$2 == r { print $1; exit }' "$common/packed-refs")"
+            fi ;;
+        *) sha="$head" ;;
+    esac
+    if [[ "$sha" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then printf '%s' "$sha"; fi
+}
+_git_json() {  # _git_json <dir>: the build record's "git" value for the repository holding <dir>
+    local dir="$1" gd commit="" status dirty why=""
+    gd="$(_git_dir "$dir")"
+    if [ -z "$gd" ]; then printf '"not a repository"'; return 0; fi
+    if command -v git &>/dev/null; then
+        commit="$(git -C "$dir" rev-parse --verify -q HEAD 2>/dev/null || true)"
+        if status="$(git -C "$dir" status --porcelain 2>/dev/null)"; then
+            if [ -n "$status" ]; then dirty=true; else dirty=false; fi
+        else
+            dirty=null; why="git status failed here"
+        fi
+    else
+        dirty=null; why="git is not installed where the build ran"
+    fi
+    # Only a hash counts: on a repository with no commits yet some git
+    # versions print advice text to stdout instead.
+    [[ "$commit" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || commit="$(_head_commit "$gd")"
+    if [ -n "$commit" ]; then commit="\"${commit}\""; else commit=null; fi
+    printf '{"commit": %s, "dirty": %s' "$commit" "$dirty"
+    [ -n "$why" ] && printf ', "dirty_unknown": "%s"' "$why"
+    printf '}'
+}
+GIT_JSON="$(_git_json "$BENCHMARK_DIR")"
+
+# ─── Reproducible output ───────────────────────────────────────────
+# The same sources, settings and compiler give the same ELF bytes in any
+# directory, at any time:
+#   - debug information names files relative to the repository (".") and
+#     to the SDK ("hfim-sdk"); gcc does not hand -ffile-prefix-map to the
+#     assembler, so gas gets the same maps as --debug-prefix-map. The last
+#     map given wins, so the SDK's holds even inside the repository;
+#   - no build-id note: it hashes all of the above, and the aarch64
+#     toolchain loads it into the image;
+#   - __DATE__ and __TIME__ read SOURCE_DATE_EPOCH, the last commit's time
+#     (0 outside a repository or without git), and -Wdate-time warns when
+#     a source uses them;
+#   - every compile and the link run from the benchmark directory, so
+#     DWARF's compilation directory maps to ./benchmarks/<name> however
+#     build.sh was called.
+SOURCE_DATE_EPOCH="$(git -C "$BENCHMARK_DIR" log -1 --format=%ct 2>/dev/null || true)"
+[[ "$SOURCE_DATE_EPOCH" =~ ^[0-9]+$ ]] || SOURCE_DATE_EPOCH=0
+export SOURCE_DATE_EPOCH
+REPRO_CFLAGS=(-Wdate-time
+    "-ffile-prefix-map=${REPO_ROOT}=." "-ffile-prefix-map=${SDK_DIR}=hfim-sdk"
+    "-Wa,--debug-prefix-map=${REPO_ROOT}=." "-Wa,--debug-prefix-map=${SDK_DIR}=hfim-sdk")
+REPRO_LDFLAGS=(-Wl,--build-id=none)
+
 # ─── Detect project type ───────────────────────────────────────────
 
 if [ -f "${BENCHMARK_DIR}/Cargo.toml" ]; then
@@ -474,6 +597,30 @@ else
     echo "  Sources: $(echo $C_FILES | xargs -n1 basename | tr '\n' ' ')"
     echo "  CC:      $CC"
 
+    # Each translation unit compiles to its own named object, and one link
+    # joins them in the order the single gcc call used to take them. That
+    # call assembled into temporary /tmp/ccXXXXXX.o files, and the linker
+    # writes an object's name into the symbol table when it has no file
+    # symbol of its own (start.S), so two builds of the same source
+    # differed. Objects mirror where their source came from: startup/,
+    # hfim-sdk/, and the benchmark's own layout.
+    OBJ_DIR="${BUILD_DIR}/obj_${ARCH}${ELF_SUFFIX}"
+    rm -rf "$OBJ_DIR"
+    OBJS=()
+    _compile() {  # _compile <source> <object>: one translation unit, appended to OBJS
+        mkdir -p "$(dirname "$2")"
+        $CC $CFLAGS "${REPRO_CFLAGS[@]}" -I"$FIM_INCLUDE" $SRC_INC -c "$1" -o "$2" 2>&1
+        OBJS+=("$2")
+    }
+    _compile_benchmark() {  # the benchmark's sources, in the order C_FILES names them
+        local f rel
+        for f in $C_FILES; do
+            rel="${f#"$BENCHMARK_DIR"/}"
+            _compile "$f" "${OBJ_DIR}/${rel%.*}.o"
+        done
+    }
+    cd "$BENCHMARK_DIR"
+
     if [ "$TARGET" = "gem5-se" ]; then
         # gem5 SE-mode Linux userspace: rely on libc-provided _start + crt.
         # No custom start.S, no custom linker script.
@@ -483,10 +630,10 @@ else
         # Linux stdout via the write() syscall.
         echo "  SDK:     fim_instrumentation_se.c (gem5 SE-mode userspace)"
         echo "  Linker:  default (libc)"
-        $CC $CFLAGS \
-            -I"$FIM_INCLUDE" $SRC_INC \
-            "$FIM_SRC_SE" \
-            $C_FILES \
+        _compile "$FIM_SRC_SE" "${OBJ_DIR}/hfim-sdk/fim_instrumentation_se.o"
+        _compile_benchmark
+        $CC $CFLAGS "${REPRO_LDFLAGS[@]}" \
+            "${OBJS[@]}" \
             -o "$ELF_OUT" 2>&1
     elif [ "$BUILD_RUNTIME" = "newlib" ]; then
         # newlib runtime: newlib crt0 (_start) + libc, entered via crt_shim_newlib
@@ -505,89 +652,40 @@ else
         echo "  SDK:     crt_shim_newlib.S + newlib crt0 + fim_instrumentation.c"
         echo "  Linker:  link_newlib.ld"
         echo "  crt0:    $CRT0"
-        $CC $CFLAGS \
-            -I"$FIM_INCLUDE" $SRC_INC \
+        _compile "${BARE_DIR}/crt_shim_newlib.S" "${OBJ_DIR}/startup/crt_shim_newlib.o"
+        OBJS+=("$CRT0")
+        _compile "$FIM_SRC" "${OBJ_DIR}/hfim-sdk/fim_instrumentation.o"
+        _compile_benchmark
+        $CC $CFLAGS "${REPRO_LDFLAGS[@]}" \
             -T "${BARE_DIR}/link_newlib.ld" \
-            "${BARE_DIR}/crt_shim_newlib.S" \
-            "$CRT0" \
-            "$FIM_SRC" \
-            $C_FILES \
+            "${OBJS[@]}" \
             -lc -lm -lgcc \
             -o "$ELF_OUT" 2>&1
     else
         echo "  SDK:     start.S + fim_instrumentation.c"
         echo "  Linker:  link.ld"
-        $CC $CFLAGS \
-            -I"$FIM_INCLUDE" $SRC_INC \
+        _compile "${BARE_DIR}/start.S" "${OBJ_DIR}/startup/start.o"
+        _compile "$FIM_SRC" "${OBJ_DIR}/hfim-sdk/fim_instrumentation.o"
+        _compile "$FIM_CSTRING" "${OBJ_DIR}/hfim-sdk/c_string.o"
+        _compile_benchmark
+        $CC $CFLAGS "${REPRO_LDFLAGS[@]}" \
             -T "${BARE_DIR}/link.ld" \
-            "${BARE_DIR}/start.S" \
-            "$FIM_SRC" \
-            "$FIM_CSTRING" \
-            $C_FILES \
+            "${OBJS[@]}" \
             -o "$ELF_OUT" 2>&1
     fi
 
     echo "Built: ${ELF_OUT}"
 fi
 
-# ─── Embed git provenance into ELF ─────────────────────────────────
-# Stamps a .fim_provenance section with git commit, branch, dirty flag,
-# and build timestamp. Non-ALLOC section — doesn't affect runtime.
-PROV_TMP="${BUILD_DIR}/fim_provenance.json"
-# hfim init leaves every campaign dir as a real, empty git repo (git init,
-# no first commit - a clean slate is the point). `rev-parse HEAD` on a
-# repo with no commits doesn't just fail: some git versions print the
-# "ambiguous argument" advice text AND a trailing echo of the argument to
-# STDOUT, not stderr, so `2>/dev/null || echo unknown` alone still lets
-# that garbage into the variable (the `||` only fires on exit code, not
-# on stray captured output) - it broke the JSON stamped into the ELF
-# below. Route stdout to the same place as stderr so nothing but the real
-# hash/branch (or nothing) is ever captured, and fall back explicitly.
-# `set -e` aborts on a failing command substitution before the check on
-# $? below ever runs, so each call carries its own `|| true`. git is
-# absent from the simulator image, where a container build runs: without
-# this the script dies here, after linking the ELF and before saying so,
-# and exits 127 on a build that actually succeeded.
-GIT_COMMIT=$(git -C "$BENCHMARK_DIR" rev-parse HEAD 2>&1 || true)
-if ! echo "$GIT_COMMIT" | grep -qE '^[0-9a-f]{40}$'; then
-    GIT_COMMIT="unknown"
-fi
-GIT_BRANCH=$(git -C "$BENCHMARK_DIR" rev-parse --abbrev-ref HEAD 2>&1 || true)
-if [ -z "$GIT_BRANCH" ] || echo "$GIT_BRANCH" | grep -qE '^fatal:|ambiguous|not found'; then
-    GIT_BRANCH="unknown"
-fi
-if git -C "$BENCHMARK_DIR" diff --quiet HEAD 2>/dev/null; then
-    GIT_DIRTY="false"
-else
-    GIT_DIRTY="true"
-fi
-BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-
-cat > "$PROV_TMP" <<PROVEOF
-{"git_commit":"${GIT_COMMIT}","git_branch":"${GIT_BRANCH}","git_dirty":${GIT_DIRTY},"benchmark":"${NAME}","build_time":"${BUILD_TIME}"}
-PROVEOF
-
-# Use objcopy to add the section — try arch-specific, then llvm, then system
-OBJCOPY=""
-for candidate in "${CC/gcc/objcopy}" "llvm-objcopy" "objcopy"; do
-    if command -v "$candidate" &>/dev/null; then
-        OBJCOPY="$candidate"
-        break
-    fi
-done
-
-if [ -n "$OBJCOPY" ]; then
-    if $OBJCOPY --add-section .fim_provenance="$PROV_TMP" \
-                --set-section-flags .fim_provenance=noload,readonly \
-                "$ELF_OUT" "$ELF_OUT" 2>/dev/null; then
-        echo "Provenance: ${GIT_COMMIT:0:8} (${GIT_BRANCH}) dirty=${GIT_DIRTY}"
-    else
-        echo "Warning: objcopy failed — provenance NOT embedded (ELF still valid)"
-    fi
-else
-    echo "Warning: objcopy not found — provenance NOT embedded in ELF"
-fi
-rm -f "$PROV_TMP"
+# ─── Build record beside the ELF ───────────────────────────────────
+# When it was built and from which commit, gathered above. It lives in its
+# own file because anything time- or VCS-dependent inside the ELF would make
+# two builds of the same source differ.
+BUILD_JSON="${ELF_OUT}.build.json"
+_name="${NAME//\\/\\\\}"; _name="${_name//\"/\\\"}"
+printf '{\n  "benchmark": "%s",\n  "build_time": "%s",\n  "git": %s\n}\n' \
+    "$_name" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$GIT_JSON" > "$BUILD_JSON"
+echo "Build record: ${BUILD_JSON} (git: ${GIT_JSON})"
 
 # Save the build hash for incremental build detection
 _build_hash > "${BUILD_DIR}/.build_hash_${ARCH}"

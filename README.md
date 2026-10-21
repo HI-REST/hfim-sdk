@@ -85,9 +85,38 @@ build inside that container needs nothing installed on the host.
 `toolchains/`, so a campaign that pins one (`build_toolchain`) never
 records an absolute path.
 
-## Provenance
+## Reproducible builds
 
-Each ELF is stamped with the commit, branch and dirty flag of the
-repository the *benchmark* lives in, not of this one. What a result must
-be traceable to is the source that produced it, which is the campaign
-fork.
+The same sources, Build Settings and compiler give the same ELF, byte
+for byte, whichever directory the repository sits in and whenever it is
+built. Each translation unit is compiled to its own named object and
+then linked, so no temporary file name reaches the symbol table. Debug
+information names files relative to the repository (`./benchmarks/...`,
+`./startup/...`) and to this SDK (`hfim-sdk/...`). There is no build-id
+note, the build runs with `LC_ALL=C` and `TZ=UTC`, and `__DATE__` and
+`__TIME__` read `SOURCE_DATE_EPOCH`, the time of the repository's last
+commit (0 outside a repository or where git is missing). A source that
+uses them gets a `-Wdate-time` warning, because it ties the ELF to a
+commit time rather than to its contents.
+
+## Build record
+
+Nothing time- or VCS-dependent goes into the ELF. Beside it,
+`build/<name>_<arch>.elf.build.json` records when it was built and the
+git state of the repository the *benchmark* lives in, not of this one:
+what a result must be traceable to is the source that produced it,
+which is the campaign fork.
+
+```json
+{
+  "benchmark": "fibonacci",
+  "build_time": "2026-10-21T19:15:53Z",
+  "git": {"commit": "5b82460db50fa49d3b683c7fd91f1458a69b3731", "dirty": false}
+}
+```
+
+`dirty` is true only when `git status --porcelain` lists something.
+Outside a repository `git` is `"not a repository"`. Where git is not
+installed, as in the simulator image hfim-core builds in, the commit is
+read from `.git` itself and `dirty` is `null`, with `dirty_unknown`
+saying why. A repository with no commits yet has `"commit": null`.
