@@ -4,7 +4,7 @@
 # Usage:
 #   ./build.sh <benchmark_dir> [--arch riscv64|aarch64] [--target qemu-bare|gem5-se]
 #              [--startup <dir>] [--optflag <level>] [--runtime <name>]
-#              [--toolchain <name>] [--cc <compiler>]
+#              [--toolchain <name>] [--cc <compiler>] [--git-dirty true|false]
 #              [--settings-given] [--print-settings]
 #
 # --optflag, --runtime and --toolchain are the Build Settings, and they come
@@ -60,6 +60,7 @@ OPT_ARG=""
 RUNTIME_ARG=""
 TOOLCHAIN_ARG=""
 CC_ARG=""
+GIT_DIRTY_ARG=""
 SETTINGS_GIVEN=""
 PRINT_SETTINGS=""
 
@@ -73,12 +74,13 @@ while [[ $# -gt 0 ]]; do
         --runtime) RUNTIME_ARG="$2"; shift 2 ;;
         --toolchain) TOOLCHAIN_ARG="$2"; shift 2 ;;
         --cc) CC_ARG="$2"; shift 2 ;;
+        --git-dirty) GIT_DIRTY_ARG="$2"; shift 2 ;;
         --settings-given) SETTINGS_GIVEN=1; shift ;;
         --print-settings) PRINT_SETTINGS=1; shift ;;
         -h|--help)
             echo "Usage: $0 <benchmark_dir> [--arch riscv64|aarch64] [--target qemu-bare|gem5-se] [--startup <dir>]"
             echo "                   [--optflag <level>] [--runtime nostdlib|newlib|zephyr] [--toolchain <name>]"
-            echo "                   [--cc <compiler>] [--settings-given] [--print-settings]"
+            echo "                   [--cc <compiler>] [--git-dirty true|false] [--settings-given] [--print-settings]"
             exit 0 ;;
         *) BENCHMARK_DIR="$1"; shift ;;
     esac
@@ -409,8 +411,9 @@ ELF_OUT="${BUILD_DIR}/${NAME}_${ARCH}${ELF_SUFFIX}.elf"
 # source that produced it. None of it enters the ELF; it goes to the
 # .build.json written beside it at the end. Outside a repository the record
 # says so. The simulator image, where hfim-core builds, has no git: there
-# the commit is read from .git's own files and the dirty flag is recorded
-# as unknown rather than guessed.
+# the commit is read from .git's own files, and the dirty flag is the one
+# --git-dirty gives (hfim-core runs git on the host), else recorded as
+# unknown rather than guessed.
 _git_dir() {  # _git_dir <dir>: the git directory of the nearest repository above, or nothing
     local d="$1" g
     while :; do
@@ -453,6 +456,11 @@ _git_json() {  # _git_json <dir>: the build record's "git" value for the reposit
         else
             dirty=null; why="git status failed here"
         fi
+    elif [ "$GIT_DIRTY_ARG" = true ] || [ "$GIT_DIRTY_ARG" = false ]; then
+        # No git here (the simulator image), but the caller ran git on the
+        # same repository before starting this build: hfim-core does, and
+        # passes what it saw with --git-dirty.
+        dirty="$GIT_DIRTY_ARG"
     else
         dirty=null; why="git is not installed where the build ran"
     fi
