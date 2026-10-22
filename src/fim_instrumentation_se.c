@@ -1,7 +1,7 @@
 /*
  * fim_instrumentation_se.c
  * ------------------------
- * gem5 SE-mode stubs for fim_init() / fim_exit().
+ * gem5 SE-mode stubs for fim_init() / fim_breakpoint() / fim_exit().
  *
  * In QEMU bare-metal mode, fim_init/fim_exit are noinline markers that the
  * FIM framework uses as GDB breakpoint anchors. In gem5 SE-mode there is
@@ -22,6 +22,16 @@ __attribute__((noinline)) void fim_init(void) {
      * Keep the function noinline so it shows up in the symbol table for
      * post-hoc debugging (e.g. mapping injection_id back to PC), but no
      * IO/CSR side effect — gem5 SE forbids it anyway. */
+    asm volatile("" ::: "memory");
+}
+
+__attribute__((noinline)) void fim_breakpoint(void) {
+    /* The punctual injection point of hfim.h, as on bare metal: a fixed
+     * PC in the code under test, kept in the symbol table by noinline.
+     * The same 0xF1000003 marker store gives it a body the compiler
+     * cannot drop; it is an ordinary stack write, legal in SE's user mode. */
+    volatile unsigned int marker = 0xF1000003u;
+    (void)marker;
     asm volatile("" ::: "memory");
 }
 

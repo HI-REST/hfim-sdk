@@ -4,10 +4,12 @@ name: hfim-sdk
 description: >-
   HFIM's build script and the fim_init/fim_exit calls that mark the
   injection window, for bare-metal and gem5-se benchmarks.
-version: 1.4.0             # bump minor when build.sh grows an option a
+version: 1.5.0             # bump minor when build.sh grows an option a
                            # template may rely on; major when the contract
                            # a benchmark compiles against changes, meaning
                            # hfim.h or the meaning of fim_init/fim_exit
+# 1.5.0: the gem5-se shim defines fim_breakpoint, which hfim.h declares, so
+# a benchmark that calls it links for gem5 as for bare metal.
 # 1.4.0: reproducible builds (the same source gives the same ELF bytes,
 # anywhere); the build time and git state moved out of the ELF into
 # <elf>.build.json; Build Settings come from arguments only, and the
