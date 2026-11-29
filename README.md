@@ -54,17 +54,17 @@ third case applies with nothing to configure.
 `--target gem5-se` needs none of it: gem5's system-emulation mode loads
 the ELF and emulates Linux syscalls, so there is no machine to bring up.
 
-## Run by hand, run by hfim-core
+## Run by hand, run by hfim
 
 The Build Settings are arguments: `--optflag` (default `O1`),
 `--runtime` (default `nostdlib`) and `--toolchain`, or `--cc` to name
 the compiler outright. The script never reads the benchmark's
 `fim.yaml`; a benchmark that needs another runtime or optimisation level
-gets it from its campaign, which hfim-core turns into these arguments.
+gets it from its campaign, which hfim turns into these arguments.
 Run by hand, `OPTFLAG`, `RISCV_CC`, `AARCH64_CC` and `HFIM_STARTUP` in
 the environment still override them.
 
-hfim-core runs it with `--settings-given`: every setting is an argument
+hfim runs it with `--settings-given`: every setting is an argument
 (`--optflag`, `--runtime`, `--startup`, and `--cc` for the compiler its
 Build Record fingerprints), and the script reads none of those
 variables. A setting left out is an error. `--print-settings` prints
@@ -117,6 +117,6 @@ which is the campaign fork.
 
 `dirty` is true only when `git status --porcelain` lists something.
 Outside a repository `git` is `"not a repository"`. Where git is not
-installed, as in the simulator image hfim-core builds in, the commit is
+installed, as in the simulator image hfim builds in, the commit is
 read from `.git` itself and `dirty` is `null`, with `dirty_unknown`
 saying why. A repository with no commits yet has `"commit": null`.

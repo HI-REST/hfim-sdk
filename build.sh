@@ -13,12 +13,12 @@
 # from the arguments only: a setting not given takes its default (O1,
 # nostdlib, the usual compiler names on PATH). The benchmark's fim.yaml is
 # never read; what a benchmark is built with is the campaign's to say, and
-# hfim-core passes it as arguments. Run by hand, the environment (OPTFLAG,
+# hfim passes it as arguments. Run by hand, the environment (OPTFLAG,
 # RISCV_CC, AARCH64_CC, HFIM_STARTUP) still overrides them.
 #
 # --settings-given makes the build a function of its arguments alone, the
-# way hfim-core runs it: no environment, and --optflag, --runtime and (for
-# qemu-bare) --startup must be given. --cc names the compiler; hfim-core
+# way hfim runs it: no environment, and --optflag, --runtime and (for
+# qemu-bare) --startup must be given. --cc names the compiler; hfim
 # passes the one its Build Record fingerprints.
 # --print-settings prints the settings in effect and exits without
 # compiling (no compiler needed).
@@ -52,7 +52,7 @@ STARTUP_DIR_OPT=""
 #                       > the usual compiler names on PATH
 #   runtime:            --runtime > nostdlib
 # The environment is the operator's explicit override, so it stays on top;
-# hfim-core records OPTFLAG as a Build Input for the same reason. Matching an
+# hfim records OPTFLAG as a Build Input for the same reason. Matching an
 # external simulator's build (e.g. -Og to reproduce SOFIA's xpack build for
 # cross-sim parity) only changes the compile; FIM is binary-agnostic and the
 # injection path is unaffected.
@@ -123,7 +123,7 @@ BUILD_DIR="${BENCHMARK_DIR}/build"
 mkdir -p "$BUILD_DIR"
 
 # The repository the benchmark sits in: the nearest directory holding
-# hfim.yaml, as hfim-core finds it, else ../.. of the benchmarks/<name>
+# hfim.yaml, as hfim finds it, else ../.. of the benchmarks/<name>
 # layout. Debug information names source files relative to it.
 _repo_root() {  # _repo_root <benchmark_dir> -> prints the repository root
     local d="$1"
@@ -138,7 +138,7 @@ REPO_ROOT="$(_repo_root "$BENCHMARK_DIR")"
 
 # Build Settings come from the arguments; see the precedence above. A
 # setting a benchmark needs (e.g. SOFIA's xpack -Og for cross-sim parity)
-# is stated by its campaign, and hfim-core passes it here as an argument.
+# is stated by its campaign, and hfim passes it here as an argument.
 # The settings in effect are part of the rebuild hash, so changing any of
 # them retriggers a rebuild.
 
@@ -311,7 +311,7 @@ _rwx_flag() {
 case "$ARCH" in
     riscv64)
         # --cc / RISCV_CC, then the usual names on PATH, in the order
-        # hfim-core looks for them (Debian and Ubuntu ship the cross
+        # hfim looks for them (Debian and Ubuntu ship the cross
         # compiler as riscv64-linux-gnu-gcc; -nostdlib builds run on it).
         if [ -n "${RISCV_CC:-}" ]; then
             CC="$RISCV_CC"
@@ -327,7 +327,7 @@ case "$ARCH" in
             # one (it needs it for its own gem5/qemu-bare builds). Re-run this
             # exact invocation inside that image instead of failing - this is
             # the manual `docker run -v "$PWD:/w" hfim-sim-qemu ... build.sh`
-            # recipe from hfim-docs/install.md, done automatically so a reader
+            # recipe from the install guide, done automatically so a reader
             # never has to know it exists. HFIM_SDK_IN_CONTAINER guards against
             # infinite re-entry if that image somehow also lacks the compiler.
             echo "no RISC-V GCC on PATH; building inside hfim-sim-qemu instead"
@@ -412,9 +412,9 @@ ELF_OUT="${BUILD_DIR}/${NAME}_${ARCH}${ELF_SUFFIX}.elf"
 # campaign fork), not the SDK's: what a result must be traceable to is the
 # source that produced it. None of it enters the ELF; it goes to the
 # .build.json written beside it at the end. Outside a repository the record
-# says so. The simulator image, where hfim-core builds, has no git: there
+# says so. The simulator image, where hfim builds, has no git: there
 # the commit is read from .git's own files, and the dirty flag is the one
-# --git-dirty gives (hfim-core runs git on the host), else recorded as
+# --git-dirty gives (hfim runs git on the host), else recorded as
 # unknown rather than guessed.
 _git_dir() {  # _git_dir <dir>: the git directory of the nearest repository above, or nothing
     local d="$1" g
@@ -460,7 +460,7 @@ _git_json() {  # _git_json <dir>: the build record's "git" value for the reposit
         fi
     elif [ "$GIT_DIRTY_ARG" = true ] || [ "$GIT_DIRTY_ARG" = false ]; then
         # No git here (the simulator image), but the caller ran git on the
-        # same repository before starting this build: hfim-core does, and
+        # same repository before starting this build: hfim does, and
         # passes what it saw with --git-dirty.
         dirty="$GIT_DIRTY_ARG"
     else
@@ -536,7 +536,7 @@ if [ -f "${BENCHMARK_DIR}/Cargo.toml" ]; then
     fi
 
 elif [ "$BUILD_RUNTIME" = "zephyr" ]; then
-    # ─── Zephyr RTOS: bring-your-own-ELF (phase-6c) ────────────────────
+    # ─── Zephyr RTOS: bring-your-own-ELF ───────────────────────────────
     # Zephyr's own build (west/cmake) already produced the ELF with its
     # startup, libc and scheduler, so nothing is compiled here: the shipped
     # zephyr.elf becomes $ELF_OUT. This must short-circuit BEFORE the

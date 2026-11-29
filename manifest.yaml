@@ -1,4 +1,4 @@
-# hfim-sdk manifest. Read by hfim-core, and by a template that pins a
+# hfim-sdk manifest. Read by hfim, and by a template that pins a
 # version so a campaign forked today still builds the same way later.
 name: hfim-sdk
 description: >-
@@ -14,7 +14,7 @@ version: 1.5.0             # bump minor when build.sh grows an option a
 # anywhere); the build time and git state moved out of the ELF into
 # <elf>.build.json; Build Settings come from arguments only, and the
 # benchmark's fim.yaml is no longer read.
-core: ">=1.1,<2"           # hfim-core versions this SDK produces ELFs for
+core: ">=1.1,<2"           # hfim versions this SDK produces ELFs for
 
 # What the build script emits, per simulator target.
 targets:

@@ -3,7 +3,7 @@
 Per-host symlinks to cross-compilers, referenced by logical name so a
 campaign never carries an absolute path.
 
-A campaign selects a toolchain by name, and hfim-core passes it to
+A campaign selects a toolchain by name, and hfim passes it to
 `build.sh` as an argument (by hand, pass `--toolchain <name>`):
 
 ```yaml
