@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 HI-REST and the HFIM contributors
+# SPDX-License-Identifier: MIT
 # HFIM SDK build - compiles a benchmark into an injectable ELF
 #
 # Usage:
@@ -323,7 +325,7 @@ case "$ARCH" in
              && docker image inspect hfim-sim-qemu:latest &>/dev/null; then
             # No cross-compiler on the host, but the QEMU package image carries
             # one (it needs it for its own gem5/qemu-bare builds). Re-run this
-            # exact invocation inside that image instead of failing — this is
+            # exact invocation inside that image instead of failing - this is
             # the manual `docker run -v "$PWD:/w" hfim-sim-qemu ... build.sh`
             # recipe from hfim-docs/install.md, done automatically so a reader
             # never has to know it exists. HFIM_SDK_IN_CONTAINER guards against
@@ -377,7 +379,7 @@ case "$ARCH" in
             # gem5 SE-mode: standard Linux userspace ELF. No bare-metal startup,
             # no custom linker script, no mstatus tricks. gem5 SE wraps the
             # ELF in a Process object and emulates Linux syscalls (write, exit, ...).
-            # Force a Linux-libc toolchain — riscv64-unknown-elf-gcc is bare-metal
+            # Force a Linux-libc toolchain - riscv64-unknown-elf-gcc is bare-metal
             # only and can't link a libc-based ELF.
             CFLAGS="-${OPTFLAG} -g -march=rv64imafdc -mabi=lp64d -mcmodel=medany -static"
         elif [ "$BUILD_RUNTIME" = "newlib" ]; then
@@ -504,7 +506,7 @@ if [ -f "${BENCHMARK_DIR}/Cargo.toml" ]; then
     # Ensure cargo is in PATH (rustup installs to ~/.cargo/bin)
     [ -f "$HOME/.cargo/env" ] && source "$HOME/.cargo/env"
     if ! command -v cargo &>/dev/null; then
-        echo "Error: cargo not found — install Rust: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh"
+        echo "Error: cargo not found - install Rust: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh"
         exit 1
     fi
     echo "Building Rust project: ${NAME} (${ARCH})"
@@ -634,7 +636,7 @@ else
         # No custom start.S, no custom linker script.
         # Replace bare-metal fim_instrumentation.c with the SE-mode shim,
         # which provides fim_init/fim_exit stubs that call libc exit().
-        # Benchmarks should print via printf() — gem5 SE captures it as
+        # Benchmarks should print via printf() - gem5 SE captures it as
         # Linux stdout via the write() syscall.
         echo "  SDK:     fim_instrumentation_se.c (gem5 SE-mode userspace)"
         echo "  Linker:  default (libc)"

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 HI-REST and the HFIM contributors */
+/* SPDX-License-Identifier: MIT */
+
 /**
  * FIM Exit - Bare-Metal Program Completion Detection
  *
@@ -9,7 +12,7 @@
  * - ARM32:   semihosting SYS_EXIT
  * - Other:   WFI/WFE loop (FIM detects via GDB breakpoint at fim_exit)
  *
- * The user's benchmark just calls fim_exit(0) — the implementation
+ * The user's benchmark just calls fim_exit(0) - the implementation
  * handles the correct shutdown mechanism per architecture.
  */
 

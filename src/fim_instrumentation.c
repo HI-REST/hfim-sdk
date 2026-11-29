@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 HI-REST and the HFIM contributors */
+/* SPDX-License-Identifier: MIT */
+
 /**
  * FIM Instrumentation - Fault Injection Window Markers
  *
@@ -54,7 +57,7 @@ __attribute__((noinline)) void fim_breakpoint(void) {
 /**
  * Exit QEMU with specified exit code.
  *
- * This function is the counterpart to fim_init() — it marks the end of the
+ * This function is the counterpart to fim_init() - it marks the end of the
  * fault injection window. The FIM framework sets a breakpoint here to capture
  * observable state (variable values) before the program terminates.
  *
@@ -93,7 +96,7 @@ __attribute__((noinline, noreturn)) void fim_exit(int code) {
     __asm__ volatile("svc #0x00123456" : : "r"(r0), "r"(r1));
 
 #else
-    /* Unknown arch: infinite loop — FIM catches via breakpoint at fim_exit */
+    /* Unknown arch: infinite loop - FIM catches via breakpoint at fim_exit */
     (void)code;
 #endif
 
