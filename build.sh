@@ -4,7 +4,7 @@
 # HFIM SDK build - compiles a benchmark into an injectable ELF
 #
 # Usage:
-#   ./build.sh <benchmark_dir> [--arch riscv64|aarch64] [--target qemu-bare|gem5-se]
+#   ./build.sh <benchmark_dir> [--arch riscv64|riscv32|aarch64] [--target qemu-bare|gem5-se]
 #              [--startup <dir>] [--optflag <level>] [--runtime <name>]
 #              [--toolchain <name>] [--cc <compiler>] [--git-dirty true|false]
 #              [--settings-given] [--print-settings]
@@ -80,7 +80,7 @@ while [[ $# -gt 0 ]]; do
         --settings-given) SETTINGS_GIVEN=1; shift ;;
         --print-settings) PRINT_SETTINGS=1; shift ;;
         -h|--help)
-            echo "Usage: $0 <benchmark_dir> [--arch riscv64|aarch64] [--target qemu-bare|gem5-se] [--startup <dir>]"
+            echo "Usage: $0 <benchmark_dir> [--arch riscv64|riscv32|aarch64] [--target qemu-bare|gem5-se] [--startup <dir>]"
             echo "                   [--optflag <level>] [--runtime nostdlib|newlib|zephyr] [--toolchain <name>]"
             echo "                   [--cc <compiler>] [--git-dirty true|false] [--settings-given] [--print-settings]"
             exit 0 ;;
@@ -90,7 +90,7 @@ done
 
 if [ -z "$BENCHMARK_DIR" ]; then
     echo "Error: specify benchmark directory"
-    echo "Usage: $0 <benchmark_dir> [--arch riscv64|aarch64]"
+    echo "Usage: $0 <benchmark_dir> [--arch riscv64|riscv32|aarch64]"
     exit 1
 fi
 
@@ -391,6 +391,18 @@ case "$ARCH" in
             CFLAGS="-${OPTFLAG} -g -march=rv64imafdc -mabi=lp64d -mcmodel=medany -nostdlib -static -ffreestanding $(_rwx_flag "$CC")"
         fi
         ;;
+    riscv32)
+        # RV32I bare metal (a soft core such as PicoRV32, on the RTL backend):
+        # the multilib rv32i/ilp32 of a riscv64-unknown-elf GCC. No FPU, no M
+        # extension: libgcc supplies multiply and divide. qemu-bare only.
+        CC="${RISCV_CC:-riscv64-unknown-elf-gcc}"
+        if [ "$TARGET" != "qemu-bare" ] || [ "$BUILD_RUNTIME" != "nostdlib" ]; then
+            echo "Error: riscv32 builds the qemu-bare target with the nostdlib runtime only"
+            exit 1
+        fi
+        CFLAGS="-${OPTFLAG} -g -march=rv32i -mabi=ilp32 -mcmodel=medlow -nostdlib -static -ffreestanding $(_rwx_flag "$CC")"
+        LDLIBS="-lgcc"
+        ;;
     aarch64)
         CC="${AARCH64_CC:-aarch64-linux-gnu-gcc}"
         if [ "$TARGET" = "gem5-se" ]; then
@@ -400,7 +412,7 @@ case "$ARCH" in
         fi
         ;;
     *)
-        echo "Error: unsupported arch '$ARCH' (use riscv64 or aarch64)"
+        echo "Error: unsupported arch '$ARCH' (use riscv64, riscv32 or aarch64)"
         exit 1
         ;;
 esac
@@ -680,7 +692,7 @@ else
         _compile_benchmark
         $CC $CFLAGS "${REPRO_LDFLAGS[@]}" \
             -T "${BARE_DIR}/link.ld" \
-            "${OBJS[@]}" \
+            "${OBJS[@]}" ${LDLIBS:-} \
             -o "$ELF_OUT" 2>&1
     fi
 
